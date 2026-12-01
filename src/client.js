@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
     /* BUILD_TOOL_NAVIGATION */
     /* BUILD_SESSION_SEARCH */
     /* BUILD_CSS */
-    const inject = ["slots", "shortcuts", "layout", "sidebarRight", "conversation", "sessions", "workspaces", "uiWorkspace", "webTerminals"];
+    const inject = ["slots", "shortcuts", "layout", "sidebarRight", "resources", "conversation", "sessions", "workspaces", "uiWorkspace", "webTerminals"];
     // which-key timing. Passive entry (mouse, blur, window focus, handoffs) is
     // silent; only an explicit keyboard return that is followed by a pause
     // previews the keys. A quick follow-up key cancels the preview entirely.
@@ -255,42 +255,45 @@ window.__ModuleLoader__.load({
       };
       const browserAddress = captured => [...document.querySelectorAll("[data-sidebar-right-tab] form input")]
         .find(el => inPaneTarget(captured, el) && isNavigationInput(el));
-      const visibleBrowserContainers = sessionId => {
-        const browserIds = new Set(tabs().filter(t => t.kind === "browser").map(t => t.tabId));
+      const visibleTabBodies = (sessionId, candidates) => {
+        const byId = new Map(candidates.map(tab => [tab.tabId, tab]));
         const byTab = new Map();
         for (const el of document.querySelectorAll("[data-sidebar-right-tab], [data-dockkit-content]")) {
           const tabId = el.dataset.sidebarRightTab || el.dataset.dockkitContent;
-          if (!tabId || !browserIds.has(tabId) || !visible(el)) continue;
+          const tab = byId.get(tabId);
+          // Inactive tabs can still have visible titles and mounted, hidden bodies.
+          if (!tab || !visible(el) || el.closest('[role="tab"], [data-dockkit-strip], [data-dockkit-float-title], [hidden], [inert], [aria-hidden="true"]')) continue;
           const ownerSession = ctx.sidebarRight.focusedTarget(el)?.sessionId
             ?? el.closest("[data-sidebar-right-session]")?.getAttribute("data-sidebar-right-session");
           if (ownerSession !== sessionId) continue;
-          if (!byTab.has(tabId) || el.hasAttribute("data-dockkit-content")) byTab.set(tabId, el);
+          if (!byTab.has(tabId) || el.hasAttribute("data-dockkit-content")) byTab.set(tabId, { ...tab, el });
         }
-        return [...byTab.entries()].map(([tabId, el]) => ({ tabId, el }));
+        return [...byTab.values()];
       };
-      const resolveBrowserContainer = input => {
+      const resolveAddressTab = input => {
         const sessionId = mounted();
-        if (!sessionId || activePanel()) return null;
-        const containers = visibleBrowserContainers(sessionId);
-        if (!containers.length) return null;
+        if (!sessionId || activePanel()) return;
+        const open = tabs();
         const origin = input?.target instanceof Element ? input.target : document.activeElement;
-        const focused = origin && ctx.sidebarRight.focusedTarget(origin);
-        if (focused?.sessionId === sessionId) {
-          const hit = containers.find(c => c.tabId === focused.tabId);
-          if (hit) return hit.el;
+        const focused = ctx.sidebarRight.focusedTarget(origin);
+        const focusedId = focused?.sessionId === sessionId ? focused.tabId : undefined;
+        const activeId = ctx.sidebarRight.active()?.id;
+        const current = open.find(tab => tab.tabId === (focusedId ?? activeId));
+        if (current?.contentId?.startsWith("dsh-resource://file/")) {
+          return visibleTabBodies(sessionId, [current])[0];
         }
-        if (area === "browser" && target?.sessionId === sessionId) {
-          const hit = containers.find(c => c.tabId === target.tabId);
-          if (hit) return hit.el;
-        }
-        const activeTab = ctx.sidebarRight.active();
-        if (activeTab?.kind === "browser") {
-          const hit = containers.find(c => c.tabId === activeTab.id);
-          if (hit) return hit.el;
-        }
-        const visibleTabs = containers.map(c => ({ sessionId, tabId: c.tabId, kind: "browser" }));
-        const recent = toolHistory.find(sessionId, "browser", visibleTabs);
-        return containers.find(c => c.tabId === recent?.tabId)?.el || containers[0].el;
+        const browsers = visibleTabBodies(sessionId, open.filter(tab => tab.kind === "browser"));
+        const rememberedId = area === "browser" && target?.sessionId === sessionId ? target.tabId : undefined;
+        return browsers.find(tab => tab.tabId === focusedId)
+          ?? browsers.find(tab => tab.tabId === rememberedId)
+          ?? toolHistory.find(sessionId, "browser", browsers, activeId);
+      };
+      const readFilePath = tab => {
+        const metadata = ctx.resources.source(tab.contentId).getSnapshot().value;
+        if (metadata?.absolutePath) return metadata.absolutePath;
+        // During loading the built-in preview may already display an absolute path.
+        const path = tab.el.querySelector("[data-textpreview-path]")?.title;
+        return /^(?:\/|[A-Za-z]:[\\/]|\\\\)/u.test(path ?? "") ? path : "";
       };
       const readBrowserUrl = container => {
         const webview = container.querySelector("webview[data-sidebar-browser-frame]");
@@ -333,15 +336,16 @@ window.__ModuleLoader__.load({
           document.removeEventListener("copy", onCopy, true);
         }
       };
-      const copyBrowserUrl = async input => {
-        const container = resolveBrowserContainer(input);
-        if (!container) { tell("当前没有打开的浏览器。", true); return; }
-        const url = readBrowserUrl(container);
-        if (!url) { tell("当前浏览器还没有可复制的网址。", true); return; }
-        const ok = await writeClipboard(url);
+      const copyCurrentAddress = async input => {
+        const tab = resolveAddressTab(input);
+        if (!tab) { tell("当前没有打开的网页或文件。", true); return; }
+        const isFile = tab.contentId?.startsWith("dsh-resource://file/");
+        const address = isFile ? readFilePath(tab) : readBrowserUrl(tab.el);
+        if (!address) { tell(isFile ? "暂时无法获取文件的完整路径。" : "当前浏览器还没有可复制的网址。", true); return; }
+        const ok = await writeClipboard(address);
         if (!alive) return;
-        if (ok) tell(formatCopiedUrlToast(url), true);
-        else tell("无法写入剪贴板，请手动复制地址栏。");
+        if (ok) tell(isFile ? "已复制文件路径" : formatCopiedUrlToast(address), true);
+        else tell("无法写入剪贴板，请手动复制。");
       };
       const saveConfig = (candidate, expected) => {
         const result = validateConfig(candidate);
@@ -978,8 +982,8 @@ window.__ModuleLoader__.load({
                 h("button", { type: "button", disabled: busy, onClick: () => { setCandidate(undefined); setNativeMessage(""); } }, "取消")),
               h("p", { className: "sc-status", role: "status" }, nativeMessage)),
             h("section", { className: "sc-preference-section" },
-              h("h3", null, "复制浏览器网址"),
-              h("p", null, "在网页内、地址栏或对话输入时直接复制当前打开的浏览器网址，不改变焦点（可在 DSH 快捷键设置中修改）。"),
+              h("h3", null, "复制网址或文件路径"),
+              h("p", null, "网页标签复制网址，文件预览复制完整路径。在对话中输入时也可使用，可在 DSH 快捷键设置中修改。"),
               h("div", { className: "sc-native-row" },
                 h("span", { className: "sc-native-key", "data-sc-copy-url": COPY_URL_ID }, copyRow?.binding ? copyRow.keys.join(" ") : "未绑定"),
                 copyState && h("span", { className: "sc-muted" }, copyState))),
@@ -1175,8 +1179,8 @@ window.__ModuleLoader__.load({
       }, "shortcutter.return");
       ctx.effect(() => {
         const command = {
-          id: COPY_URL_ID, label: () => "Shortcutter · 复制浏览器网址",
-          aliases: ["copy url", "copy browser url", "复制网址", "复制浏览器网址"],
+          id: COPY_URL_ID, label: () => "Shortcutter · 复制网址或文件路径",
+          aliases: ["copy url", "copy browser url", "copy file path", "复制网址", "复制浏览器网址", "复制文件路径"],
           defaults: { "desktop:macos": DEFAULT_COPY_URL_BINDING },
           regions: ["page", "editable", "terminal"], modals: [],
           resolve: input => {
@@ -1184,7 +1188,7 @@ window.__ModuleLoader__.load({
             const context = navigationContext({ nativeWebviewTarget });
             return context.scope || ["menu", "modal", "inactive", "composition"].includes(context.reason)
               ? { status: "blocked", reason: "modal" }
-              : { status: "handled", run: () => { void copyBrowserUrl(input); } };
+              : { status: "handled", run: () => { void copyCurrentAddress(input); } };
           }
         };
         try { return ctx.shortcuts.register(command); }

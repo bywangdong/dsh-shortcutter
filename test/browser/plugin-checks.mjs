@@ -1277,15 +1277,18 @@ export async function pluginChecks(createPage) {
     assert.deepEqual(await page.evaluate(() => window.copiedPayloads.at(-1)), 'https://fallback.example/path');
     assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '已复制网址 · fallback.example');
   });
+  const captureClipboard = page => page.evaluate(() => {
+    window.asyncCopied = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async text => { window.asyncCopied.push(text); } }
+    });
+  });
   await check('Shift+Cmd+C copies visible browser URL while typing in composer without disturbing selection', async page => {
     await ready(page);
+    await captureClipboard(page);
     await page.evaluate(() => {
       document.getElementById('address').value = 'https://docs.example.org/guide?page=2';
-      window.asyncCopied = [];
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: { writeText: text => { window.asyncCopied.push(text); return Promise.resolve(); } }
-      });
       const composer = document.getElementById('composer');
       composer.focus();
       composer.setSelectionRange(1, 4);
@@ -1306,14 +1309,69 @@ export async function pluginChecks(createPage) {
     }), { id: 'composer', value: 'draft', start: 1, end: 4, navigating: false });
     assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '已复制网址 · docs.example.org');
   });
+  const fileAddress = 'dsh-resource://file/session/s1/images/%E5%9B%BE%20%231%20100%25.png';
+  const filePath = '/workspace/images/图 #1 100%.png';
+  const fileTabs = [
+    { sessionId: 's1', tabId: 'image', kind: 'text', contentId: fileAddress },
+    { sessionId: 's1', tabId: 'b1', kind: 'browser' }
+  ];
+  await check('Shift+Cmd+C copies the active file path from the composer and the URL from a focused split browser', async page => {
+    await ready(page);
+    await captureClipboard(page);
+    await page.evaluate(() => {
+      const label = document.querySelector('[data-textpreview-path]');
+      label.textContent = '…/图 #1 100%.png';
+      const split = document.createElement('div');
+      split.dataset.dockkitPane = 'p2';
+      split.innerHTML = '<div data-dockkit-content="b1"><form><input id="split-address" value="https://example.org/guide"></form></div>';
+      document.querySelector('[data-sidebar-right-session]').append(split);
+      const composer = document.getElementById('composer');
+      composer.focus();
+      composer.setSelectionRange(1, 4);
+    });
+    assert.equal(await page.evaluate(() => window.fixture.navigate({ target: document.activeElement }, 'shortcutter.copyUrl')), 'handled');
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), [filePath]);
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '已复制文件路径');
+    assert.deepEqual(await page.evaluate(() => {
+      const el = document.activeElement;
+      return [el.id, el.value, el.selectionStart, el.selectionEnd];
+    }), ['composer', 'draft', 1, 4]);
+    await page.locator('#split-address').focus();
+    assert.equal(await page.evaluate(() => window.fixture.navigate({ target: document.activeElement }, 'shortcutter.copyUrl')), 'handled');
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), [filePath, 'https://example.org/guide']);
+  }, { initialTabs: fileTabs, filePaths: { [fileAddress]: filePath } });
+  await check('Shift+Cmd+C uses the complete preview header and leaves the clipboard alone for unresolved or hidden files', async page => {
+    await ready(page);
+    await captureClipboard(page);
+    const copy = () => page.evaluate(() => window.fixture.navigate({}, 'shortcutter.copyUrl'));
+    const path = '/workspace/images/preview.png';
+    await page.evaluate(path => {
+      const label = document.querySelector('[data-textpreview-path]');
+      label.title = path;
+      label.textContent = 'preview.png';
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }, path);
+    assert.equal(await copy(), 'handled');
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), [path]);
+    assert.equal(await page.evaluate(() => window.getSelection().toString()), 'preview.png');
+    await page.locator('[data-textpreview-path]').evaluate(el => { el.title = 'images/preview.png'; });
+    await copy(); await settle(page);
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '暂时无法获取文件的完整路径。');
+    await page.locator('[data-textpreview-path]').evaluate((el, path) => { el.title = path; }, path);
+    await page.evaluate(() => window.fixture.sidebarRight.toggleExpanded());
+    await copy(); await settle(page);
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '当前没有打开的网页或文件。');
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), [path]);
+  }, { initialTabs: fileTabs });
   await check('Shift+Cmd+C handles collapsed panel, non-browser tabs, blank pages, blocked overlays, and settings display', async page => {
     await ready(page);
+    await captureClipboard(page);
     await page.evaluate(() => {
-      window.asyncCopied = [];
-      Object.defineProperty(navigator, 'clipboard', {
-        configurable: true,
-        value: { writeText: text => { window.asyncCopied.push(text); return Promise.resolve(); } }
-      });
       document.getElementById('address').value = 'draft';
     });
     assert.equal(await page.evaluate(() => window.fixture.navigate({}, 'shortcutter.copyUrl')), 'handled');
@@ -1325,14 +1383,14 @@ export async function pluginChecks(createPage) {
     await key(page, 'KeyE'); await ready(page);
     assert.equal(await page.evaluate(() => window.fixture.navigate({}, 'shortcutter.copyUrl')), 'handled');
     await settle(page);
-    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '当前没有打开的浏览器。');
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '当前没有打开的网页或文件。');
 
     await key(page, 'KeyB'); await ready(page);
     await key(page, 'KeyB'); await ready(page);
     assert.equal(await page.evaluate(() => window.fixture.sidebarRight.isExpanded()), false);
     assert.equal(await page.evaluate(() => window.fixture.navigate({}, 'shortcutter.copyUrl')), 'handled');
     await settle(page);
-    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '当前没有打开的浏览器。');
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '当前没有打开的网页或文件。');
     assert.deepEqual(await page.evaluate(() => window.asyncCopied), []);
 
     // Blocking conditions: SessionSearch dialog, menu, hidden document, and unverified webview.

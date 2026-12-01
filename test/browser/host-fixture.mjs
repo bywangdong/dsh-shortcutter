@@ -10,7 +10,7 @@ body>:not(#frame){-webkit-app-region:no-drag}
 </style><div id="frame"><aside id="sidebar">Sessions</aside><main id="conversation"><input id="composer" value="draft"><button id="ordinary">Ordinary button</button><div id="log"></div></main><aside id="right" data-rightbar-col data-sidebar-right-open="true"><div data-sidebar-right-session="s1" data-sidebar-right-panel="dock"><div data-dockkit-strip></div><div data-dockkit-pane="p1"></div></div></aside><div data-shell-overlay id="overlay"></div></div>`;
 
 export function setup({ instrument = false, openState = 'open', nodes = 2000, autoFullscreen = false, legacySettingsSections = false,
-  hasSessionStatus = true, toolMountDelay = 0,
+  hasSessionStatus = true, toolMountDelay = 0, filePaths = {},
   initialTabs = [{ sessionId: 's1', tabId: 'b1', kind: 'browser' }], activeTabId = initialTabs[0]?.tabId } = {}) {
   window.counts = {};
   window.count = key => { window.counts[key] = (window.counts[key] || 0) + 1; };
@@ -47,7 +47,7 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
   let selectedSession = 's1', currentId = activeTabId, expanded = true, fullscreen = false, occurrence = {}, navigationRevision = 0, serial = 1;
   const active = () => {
     const tab = openTabs.getSnapshot().find(t => t.sessionId === mounted.getSnapshot() && t.tabId === currentId);
-    return tab && { id: tab.tabId, kind: tab.kind, contentId: tab.tabId };
+    return tab && { id: tab.tabId, kind: tab.kind, contentId: tab.contentId ?? tab.tabId };
   };
   const target = () => ({ sessionId: mounted.getSnapshot(), tabId: currentId, paneId: 'p1', host: 'dock', occurrence, navigationRevision });
   let Preferences, preferencesRoot, activeBundle = null;
@@ -75,12 +75,15 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
     const strip = host.querySelector('[data-dockkit-strip]');
     strip.replaceChildren(...openTabs.getSnapshot().filter(t => t.sessionId === mounted.getSnapshot()).map(tab => {
       const el = document.createElement('span'); el.role = 'tab'; el.dataset.dockkitTab = tab.tabId;
-      el.setAttribute('aria-selected', String(tab.tabId === currentId)); el.textContent = tab.kind;
+      el.setAttribute('aria-selected', String(tab.tabId === currentId));
+      const title = document.createElement('span'); title.dataset.sidebarRightTab = tab.tabId;
+      title.textContent = tab.kind; el.append(title);
       return el;
     }));
     const pane = host.querySelector('[data-dockkit-pane]'); pane.dataset.sidebarRightTab = currentId ?? '';
     pane.innerHTML = !active() ? '' : active().kind === 'terminal' ? '<div class="xterm"></div>'
       : active().kind === 'files' ? '<div id="files-view">files</div>'
+      : active().kind === 'text' ? '<span data-textpreview-path data-path-label></span>'
       : '<form id="browser-form"><input id="address" value="draft"><span id="toolbar-blank">toolbar</span></form>';
     pane.querySelector('#browser-form')?.addEventListener('submit', e => e.preventDefault());
   };
@@ -151,7 +154,12 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
     mounted, openTabs, active, isExpanded: () => expanded, commandTarget: () => target(),
     isTargetCurrent: captured => captured.sessionId === mounted.getSnapshot() && captured.tabId === currentId
       && captured.occurrence === occurrence && captured.navigationRevision === navigationRevision,
-    focusedTarget: element => element?.closest?.('[data-sidebar-right-session]') ? target() : undefined,
+    focusedTarget(element) {
+      const owner = element?.closest?.('[data-sidebar-right-session]');
+      if (!owner || owner.dataset.sidebarRightSession !== mounted.getSnapshot()) return;
+      const body = element.closest('[data-dockkit-content]');
+      return { ...target(), tabId: body?.dataset.dockkitContent ?? currentId };
+    },
     focus(id) { currentId = id; occurrence = {}; navigationRevision++; renderTool(); },
     openTab(kind) {
       do { currentId = kind[0] + (++serial); } while (openTabs.getSnapshot().some(tab => tab.tabId === currentId));
@@ -186,6 +194,7 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
     effect(fn) { cleanups.push(fn()); },
     inject(names, fn) { if (hasSessionStatus && names.includes('uiSession.sessionStatus')) fn(ctx); },
     uiSession: { sessionStatus },
+    resources: { source: address => ({ getSnapshot: () => ({ value: filePaths[address] ? { absolutePath: filePaths[address] } : undefined }) }) },
     get(name) { return name === 'pluginNavigation' ? pluginNavigation : undefined; },
     slots: {
       inject(_name, fn) { return fn(); },
