@@ -23,10 +23,9 @@ window.__ModuleLoader__.load({
     const TOAST_MS = 1600;
     const DEFAULT_RETURN_BINDING = { code: "Escape", modifiers: ["alt"] };
     const DEFAULT_COPY_URL_BINDING = { code: "KeyC", modifiers: ["primary", "shift"] };
-    const pendingLabels = new Map([["approval", "待审批"], ["plan-review", "待审方案"], ["question", "待回答"]]);
     const RETURN_PRESETS = [
-      { key: "default", label: "⌥ Esc（默认）", reset: true, binding: DEFAULT_RETURN_BINDING },
-      { key: "control", label: "⌃ Esc", reset: false, binding: { code: "Escape", modifiers: ["control"] } }
+      { key: "default", reset: true, binding: DEFAULT_RETURN_BINDING },
+      { key: "control", reset: false, binding: { code: "Escape", modifiers: ["control"] } }
     ];
     const normalizeModifier = modifier => modifier === "primary" ? "meta" : modifier;
     const sameBinding = (a, b) => !!a && !!b && a.code === b.code && a.secondCode === b.secondCode
@@ -34,23 +33,26 @@ window.__ModuleLoader__.load({
       && (a.modifiers || []).map(normalizeModifier).every(m => (b.modifiers || []).map(normalizeModifier).includes(m));
 
     function apply(ctx) {
+      const locale = ctx.get?.("locale") ?? ctx.locale;
+      const currentCopy = () => messages(locale?.getSnapshot?.()?.active || document.documentElement.lang);
+      let copy = currentCopy();
       let anchor, scopeAnchor, root, layer, alive = true, revision = 0, serial = 0, pending, pendingTimer;
       let navigationObserver, navigationScope = null, manualNavigation = false, handledEscape = false, altGraph = false;
       let navigating = false, hints = false, prefix = "", area = "conversation", target;
       let entryHint = false, hintDelayTimer, hintTimer, hintDeadline = 0, hintRemaining = 0, hoverPoint;
       let prefixShown = false, prefixToken = 0, prefixShowTimer, prefixExpireTimer;
       let firstNavigation = true, seenSession = false, inputReset = 0, resetTimer;
-      let lastSession, previousSession, notice = "", noticeCompact = false, noticeTimer, returnElement;
+      let notice = "", noticeCompact = false, noticeTimer, returnElement;
       let searchRequest, searchDialog, sessionStatus, sessionHistory = [];
       let raw = null, storageError = "", config = defaultConfig(), stopRecording = () => {};
       const listeners = new Set();
       const toolHistory = createToolTabHistory();
       try {
         raw = localStorage.getItem(STORAGE_KEY);
-        const loaded = readConfig(raw);
+        const loaded = readConfig(raw, copy);
         if (loaded.config) { config = loaded.config; storageError = loaded.notice || ""; }
         else storageError = loaded.error;
-      } catch { storageError = "无法读取本机设置，本次使用默认键位。"; }
+      } catch { storageError = copy.readFailed; }
       let published;
       const publish = (force = false) => {
         if (!alive) return;
@@ -134,7 +136,7 @@ window.__ModuleLoader__.load({
       const returnRow = () => ctx.shortcuts.catalog.getSnapshot().find(row => row.id === RETURN_ID);
       const copyUrlRow = () => ctx.shortcuts.catalog.getSnapshot().find(row => row.id === COPY_URL_ID);
       const returnUsable = row => !!row?.binding && !row.issue && !row.conflicts?.length;
-      const returnLabel = () => { const row = returnRow(); return returnUsable(row) ? row.keys.join(" ") : "未绑定"; };
+      const returnLabel = () => { const row = returnRow(); return returnUsable(row) ? row.keys.join(" ") : copy.unbound; };
       const tell = (text, compact = false) => {
         notice = text; noticeCompact = compact; clearTimeout(noticeTimer); publish();
         noticeTimer = setTimeout(() => { notice = ""; noticeCompact = false; publish(); }, compact ? TOAST_MS : NOTICE_MS);
@@ -234,7 +236,7 @@ window.__ModuleLoader__.load({
         pending = { id: ++serial, session: mounted(), toolTarget, origin: document.activeElement, ...extra };
         // A timeout only abandons the request. It never takes focus or retries.
         pendingTimer = setTimeout(() => {
-          if (pending) { cancelPending(); tell("内容仍在准备中，可按回到快捷模式快捷键继续。"); }
+          if (pending) { cancelPending(); tell(copy.stillLoading); }
         }, 5000);
         publish();
       };
@@ -244,7 +246,7 @@ window.__ModuleLoader__.load({
         const id = ++serial;
         pending = { id, session: mounted(), toolTarget, enter, origin: document.activeElement, ...extra };
         pendingTimer = setTimeout(() => {
-          if (pending?.id === id) { cancelPending(); tell("内容仍在准备中，请点击输入区域进入。"); }
+          if (pending?.id === id) { cancelPending(); tell(copy.inputLoading); }
         }, 5000);
         publish();
       };
@@ -303,9 +305,7 @@ window.__ModuleLoader__.load({
             if (url) return url;
           } catch {}
         }
-        const addressInput = [...container.querySelectorAll("form input")].find(el => isNavigationInput(el));
-        const draftUrl = normalizeHttpUrl(addressInput?.value);
-        if (draftUrl) return draftUrl;
+        // The address input is an editable draft, even when it contains a valid URL.
         const iframe = container.querySelector("iframe[data-sidebar-browser-frame]");
         const iframeUrl = normalizeHttpUrl(iframe?.getAttribute("src"));
         if (iframeUrl) return iframeUrl;
@@ -338,31 +338,31 @@ window.__ModuleLoader__.load({
       };
       const copyCurrentAddress = async input => {
         const tab = resolveAddressTab(input);
-        if (!tab) { tell("当前没有打开的网页或文件。", true); return; }
+        if (!tab) { tell(copy.noDocument, true); return; }
         const isFile = tab.contentId?.startsWith("dsh-resource://file/");
         const address = isFile ? readFilePath(tab) : readBrowserUrl(tab.el);
-        if (!address) { tell(isFile ? "暂时无法获取文件的完整路径。" : "当前浏览器还没有可复制的网址。", true); return; }
+        if (!address) { tell(isFile ? copy.noPath : copy.noUrl, true); return; }
         const ok = await writeClipboard(address);
         if (!alive) return;
-        if (ok) tell(isFile ? "已复制文件路径" : formatCopiedUrlToast(address), true);
-        else tell("无法写入剪贴板，请手动复制。");
+        if (ok) tell(isFile ? copy.copiedFile : formatCopiedUrlToast(address, copy), true);
+        else tell(copy.copyFailed);
       };
       const saveConfig = (candidate, expected) => {
-        const result = validateConfig(candidate);
+        const result = validateConfig(candidate, copy);
         if (result.error) return result.error;
         try {
-          if (localStorage.getItem(STORAGE_KEY) !== expected) return "设置已在其他窗口更改，请重新打开设置后再保存。";
+          if (localStorage.getItem(STORAGE_KEY) !== expected) return copy.changedElsewhere;
           const next = JSON.stringify(result.config);
           localStorage.setItem(STORAGE_KEY, next);
           raw = next; config = result.config; storageError = ""; prefix = "";
           if (!config.autoNavigate) cancelPending();
           navigationObserver?.refresh();
           publish();
-        } catch { return "保存失败，原有设置仍然有效。"; }
+        } catch { return copy.saveFailed; }
       };
       const currentTarget = () => target && ctx.sidebarRight.isTargetCurrent(target) ? target : ctx.sidebarRight.commandTarget(null);
       const openTool = (kind, create = false, revealed = false) => {
-        if (!mounted()) throw new Error("先打开一个会话，再打开工具面板。");
+        if (!mounted()) throw new Error(copy.openSessionFirst);
         rememberActiveTool();
         const tool = kind === "browser" || kind === "terminal";
         const active = ctx.sidebarRight.active();
@@ -382,7 +382,7 @@ window.__ModuleLoader__.load({
         } else ctx.sidebarRight.openTab(kind, {});
         area = kind; target = ctx.sidebarRight.commandTarget(null);
         rememberActiveTool();
-        if (tool && (!target?.tabId || ctx.sidebarRight.active()?.kind !== kind)) throw new Error("工具尚未准备好，请点击标签进入。");
+        if (tool && (!target?.tabId || ctx.sidebarRight.active()?.kind !== kind)) throw new Error(copy.toolNotReady);
         if (create && kind === "browser") {
           const input = browserAddress(target);
           if (input) {
@@ -403,7 +403,7 @@ window.__ModuleLoader__.load({
       const closeTool = () => {
         cancelPending();
         const result = closeNavigationTool(ctx.sidebarRight, { sessionId: mounted(), area, scope: navigationScope, target });
-        if (result !== "closed") throw new Error(result === "stale" ? "当前标签已变化，请重新选择后关闭。" : "先切到要关闭的工具标签。");
+        if (result !== "closed") throw new Error(result === "stale" ? copy.tabChanged : copy.selectTab);
         const next = ctx.sidebarRight.active();
         const expanded = ctx.sidebarRight.isExpanded();
         area = expanded && next ? next.kind : "conversation";
@@ -423,17 +423,17 @@ window.__ModuleLoader__.load({
         } else if (area === "conversation" && activePanel()) {
           const input = [...(columns().conversation?.querySelectorAll('input, textarea, select, [contenteditable], [role="textbox"], [role="searchbox"], [role="combobox"]') || [])]
             .find(element => visible(element) && !element.disabled && isNavigationInput(element));
-          if (!input) throw new Error("当前页面没有可直接输入的区域。");
+          if (!input) throw new Error(copy.noInput);
           input.focus({ preventScroll: true });
         } else if (area === "conversation") {
           const sessionId = mounted();
           const binding = sessionId && ctx.sessions.binding(sessionId);
-          if (!binding) throw new Error("当前还没有可输入的对话。");
+          if (!binding) throw new Error(copy.noComposer);
           ctx.conversation.input.for(binding.ctx).focus();
         } else {
-          if (area === "sidebar") throw new Error("左侧栏请点击内容进入，按 Esc 回到快捷模式。");
+          if (area === "sidebar") throw new Error(copy.sidebarHint);
           const captured = currentTarget();
-          if (!captured || !ctx.sidebarRight.isTargetCurrent(captured)) throw new Error("当前面板已变化，请重新选择。");
+          if (!captured || !ctx.sidebarRight.isTargetCurrent(captured)) throw new Error(copy.panelChanged);
           // DSH has no public focus facade for these two components. This narrow
           // adapter only focuses an existing visible node; it never handles its keys.
           const inPane = el => inPaneTarget(captured, el);
@@ -444,26 +444,26 @@ window.__ModuleLoader__.load({
             element = [...document.querySelectorAll(selector)].find(inPane);
             if (element) break;
           }
-          if (!element) throw new Error("这个区域请点击内容进入；回到快捷模式快捷键仍然可用。");
+          if (!element) throw new Error(copy.clickToEnter);
           element.focus({ preventScroll: true });
         }
         manualNavigation = false;
         navigationObserver?.refresh();
         publish();
-        if (navigating) throw new Error("内容尚未准备好，请稍后再试或点击进入。");
+        if (navigating) throw new Error(copy.notReady);
       };
       const openSettings = () => {
         // sidebar.settings is a single slot. Its active shell owns the shared dialog store.
         const store = ctx.slots.entriesOfSlot("sidebar.settings")[0]?.store;
         const actions = store?.create?.()?.actions;
-        if (typeof actions?.open !== "function") throw new Error("DSH 设置尚未准备好，请稍后重试。");
+        if (typeof actions?.open !== "function") throw new Error(copy.settingsNotReady);
         cancelPending();
         actions.open();
       };
       const openGlobalPanel = panelId => {
         cancelPending();
         try { ctx.layout.selectPanel(panelId); }
-        catch { throw new Error(panelId === "plugins" ? "插件页面当前不可用。" : "定时任务页面当前不可用。"); }
+        catch { throw new Error(panelId === "plugins" ? copy.noPlugins : copy.noSchedules); }
         area = "conversation"; target = undefined;
         requestNavigation(undefined, true);
       };
@@ -507,6 +507,19 @@ window.__ModuleLoader__.load({
         }
         navigationObserver?.refresh(); publish();
       };
+      const currentSession = () => mounted() || sessionHistory[0];
+      const openableSessions = () => openableSessionIds(ctx.sessions.list.getSnapshot(), ctx.workspaces.list.getSnapshot(), currentSession());
+      const navigateSession = id => {
+        area = "conversation"; target = undefined;
+        requestNavigation(undefined, true, { selectSession: id, awaitSessionChange: mounted() !== id });
+        try { ctx.uiWorkspace.openSession(id); }
+        catch { cancelPending(); take(); tell(copy.openFailed); }
+      };
+      const sidebar = ctx.sidebarRight;
+      const nativeFullscreen = ["isFullscreen", "enterFullscreen", "exitFullscreen"].every(name => typeof sidebar[name] === "function");
+      // Older DSH builds only expose a toggle, so check the mounted panel before toggling.
+      const legacyFullscreen = (opening = false) => [...document.querySelectorAll('[data-sidebar-right-panel="fullscreen"]')]
+        .some(el => el.getAttribute("data-sidebar-right-session") === mounted() && (opening || visible(el)));
       const run = id => {
         if (!alive) return;
         // A command consumes the guide. Its asynchronous tab/session/focus
@@ -515,6 +528,17 @@ window.__ModuleLoader__.load({
           prefix = ""; hints = false; clearHint();
           // Leaving settings is explicit navigation, through the host's public
           // modal close helper; ordinary mode changes never close a layer.
+          if (id === "previous") {
+            // Resolve before leaving the current surface. The last visit can have
+            // been archived, deleted, or moved out of the main session list.
+            const current = currentSession(), available = openableSessions();
+            const previous = sessionHistory.find(item => item !== current && available.has(item));
+            if (!previous) throw new Error(copy.noPrevious);
+            if (navigationScope) closeTopModal(document);
+            navigateSession(previous);
+            publish();
+            return;
+          }
           const fromModal = !!navigationScope;
           if (navigationScope && !["enter", "settings", "closeTab"].includes(id)) closeTopModal(document);
           if (id === "enter") enterContent();
@@ -539,57 +563,59 @@ window.__ModuleLoader__.load({
             ctx.layout.toggleSidebar(); area = opening ? "sidebar" : "conversation"; target = undefined; requestNavigation();
           }
           else if (id === "conversation") {
-            const fullscreen = [...document.querySelectorAll('[data-sidebar-right-panel="fullscreen"]')]
-              .some(el => visible(el) && el.getAttribute("data-sidebar-right-session") === mounted());
-            const captured = currentTarget();
-            if (fullscreen && ctx.sidebarRight.isExpanded() && captured) ctx.sidebarRight.toggleFullscreen(captured);
+            if (nativeFullscreen) {
+              if (sidebar.isFullscreen()) sidebar.exitFullscreen();
+            } else if (sidebar.isExpanded() && legacyFullscreen()) {
+              const captured = currentTarget();
+              if (captured) sidebar.toggleFullscreen(captured);
+            }
             ctx.layout.selectPanel(null); area = "conversation"; target = undefined; requestNavigation();
           }
           else if (id === "plugins" || id === "schedules") openGlobalPanel(id);
           else if (id === "right") {
-            revealSession("先打开一个会话。");
+            revealSession(copy.needsSession);
             ctx.sidebarRight.toggleExpanded();
             area = ctx.sidebarRight.isExpanded() ? ctx.sidebarRight.active()?.kind || "right" : "conversation";
             target = ctx.sidebarRight.commandTarget(null); requestNavigation();
           } else if (["files", "browser", "terminal"].includes(id)) {
-            const fromPanel = revealSession("先打开一个会话，再打开工具面板。");
+            const fromPanel = revealSession(copy.openSessionFirst);
             openTool(id, false, fromModal || !!fromPanel);
           } else if (id === "newBrowser" || id === "newTerminal") {
-            revealSession("先打开一个会话，再打开工具面板。");
+            revealSession(copy.openSessionFirst);
             openTool(id === "newBrowser" ? "browser" : "terminal", true);
           } else if (id === "fullscreen") {
-            const prev = revealSession("先打开一个会话。");
+            const prev = revealSession(copy.needsSession);
             let captured = currentTarget();
             if (captured?.host === "float") {
               if (prev) ctx.layout.selectPanel(prev);
-              throw new Error("悬浮面板暂不支持放大或恢复。");
+              throw new Error(copy.floating);
             }
-            const opening = !ctx.sidebarRight.isExpanded();
-            if (opening) {
-              ctx.sidebarRight.toggleExpanded();
-              // Expansion commits the pane and may seed its first guide tab.
-              captured = ctx.sidebarRight.commandTarget(null);
+            const opening = !sidebar.isExpanded();
+            if (!opening && (!captured || !sidebar.isTargetCurrent(captured))) throw new Error(copy.panelChanged);
+            if (nativeFullscreen) {
+              // Entering expands and seeds a collapsed panel in one host operation.
+              // Leaving automatic fullscreen on a narrow window collapses it.
+              if (sidebar.isFullscreen()) sidebar.exitFullscreen();
+              else sidebar.enterFullscreen();
+              captured = sidebar.commandTarget(null);
+            } else {
+              if (opening) {
+                sidebar.toggleExpanded();
+                captured = sidebar.commandTarget(null);
+                if (!captured || !sidebar.isTargetCurrent(captured)) throw new Error(copy.panelChanged);
+              }
+              if (!opening || !legacyFullscreen(opening)) sidebar.toggleFullscreen(captured);
             }
-            if (!captured || !ctx.sidebarRight.isTargetCurrent(captured)) throw new Error("当前面板已变化，请重新选择。");
-            // Reopening can already be fullscreen (remembered mode or a narrow
-            // window). Toggling again would restore or even collapse it.
-            const openedFullscreen = opening && [...document.querySelectorAll('[data-sidebar-right-panel="fullscreen"]')]
-              .some(el => el.getAttribute("data-sidebar-right-session") === mounted());
-            if (!openedFullscreen) ctx.sidebarRight.toggleFullscreen(captured);
-            const expanded = ctx.sidebarRight.isExpanded();
-            area = expanded ? tabs().find(t => t.tabId === captured.tabId)?.kind || "right" : "conversation";
+            const expanded = sidebar.isExpanded();
+            area = expanded ? tabs().find(t => t.tabId === captured?.tabId)?.kind || "right" : "conversation";
             target = expanded ? captured : undefined; requestNavigation(target, true);
-          } else if (id === "previous") {
-            if (!previousSession) throw new Error("还没有上一个会话。");
-            area = "conversation"; target = undefined;
-            ctx.uiWorkspace.openSession(previousSession); requestNavigation();
           } else if (id === "nextTab" || id === "previousTab") {
             const prev = activePanel();
             if (prev) ctx.layout.selectPanel(null);
             const list = orderedTabs();
             if (list.length < 2) {
               if (prev) ctx.layout.selectPanel(prev);
-              throw new Error("当前会话只有一个工具标签。");
+              throw new Error(copy.oneTool);
             }
             const next = list[cycleIndex(list.length, list.findIndex(t => t.tabId === ctx.sidebarRight.active()?.id), id === "nextTab" ? 1 : -1)];
             ctx.sidebarRight.focus(next.tabId);
@@ -598,12 +624,12 @@ window.__ModuleLoader__.load({
             area = next.kind; target = ctx.sidebarRight.commandTarget(null); requestNavigation(target, true);
           } else if (id.startsWith("tab:")) {
             const index = Number(id.slice(4));
-            const prev = revealSession("先打开一个会话，再切换工具标签。");
+            const prev = revealSession(copy.switchRequiresSession);
             const list = orderedTabs();
             const chosen = list[index];
             if (!chosen) {
               if (prev) ctx.layout.selectPanel(prev);
-              throw new Error(list.length ? `当前只有 ${list.length} 个工具标签。` : "当前会话还没有打开的工具标签。");
+              throw new Error(list.length ? formatMessage(copy.toolCount, { count: list.length }) : copy.noTools);
             }
             if (chosen.tabId !== ctx.sidebarRight.active()?.id) ctx.sidebarRight.focus(chosen.tabId);
             if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
@@ -614,17 +640,15 @@ window.__ModuleLoader__.load({
           publish();
         } catch (error) {
           const text = error instanceof Error
-            ? (/no session surface is mounted/.test(error.message) ? "已回到当前会话，请再按一次打开工具。" : error.message)
-            : "操作未完成，请使用原有界面重试。";
+            ? (/no session surface is mounted/.test(error.message) ? copy.retryTool : error.message)
+            : copy.actionFailed;
           tell(text);
         }
       };
       const formatKeyCap = key => key === "Space" ? "space" : key === "Shift+Tab" ? "⇧ Tab" : key;
-      const keyCaps = sequence => sequence ? sequence.split(" ").map((key, i) => h("kbd", { key: i }, formatKeyCap(key))) : h("span", { className: "sc-muted" }, "未绑定");
-      const areas = { sidebar: "左侧栏", conversation: "对话", terminal: "终端", browser: "浏览器", files: "文件", right: "工具面板" };
-      const panelTitles = { plugins: "插件", schedules: "定时任务" };
+      const keyCaps = sequence => sequence ? sequence.split(" ").map((key, i) => h("kbd", { key: i }, formatKeyCap(key))) : h("span", { className: "sc-muted" }, copy.unbound);
       const surfaceArea = () => navigationScope ? "settings" : area === "conversation" && activePanel() ? activePanel() : area;
-      const surfaceLabel = () => navigationScope ? "设置" : area === "conversation" && activePanel() ? panelTitles[activePanel()] || "页面" : areas[area] || "工具面板";
+      const surfaceLabel = () => copy.areas[surfaceArea()] || (activePanel() ? copy.page : copy.areas.right);
 
       function SessionSearch({ request }) {
         const list = React.useSyncExternalStore(fn => ctx.sessions.list.subscribe(fn), () => ctx.sessions.list.getSnapshot());
@@ -635,10 +659,10 @@ window.__ModuleLoader__.load({
         const [query, setQuery] = React.useState("");
         const [filter, setFilter] = React.useState("all");
         const [selectedId, setSelectedId] = React.useState();
-        const [message, setMessage] = React.useState("");
+        const [unavailable, setUnavailable] = React.useState(false);
         const dialogRef = React.useRef(null), inputRef = React.useRef(null), closeRef = React.useRef(null), composing = React.useRef(false);
-        const current = mounted() || lastSession;
-        const search = React.useMemo(() => indexSessionRows(sessionSearchRows(list, workspaces, { current, history: sessionHistory })), [list, workspaces, current, sessionHistory]);
+        const current = currentSession();
+        const search = React.useMemo(() => indexSessionRows(sessionSearchRows(list, workspaces, { current, history: sessionHistory, copy })), [list, workspaces, current, sessionHistory, copy]);
         const hits = React.useMemo(() => search(query), [search, query]);
         const activeFilter = store && (filter !== "unread" || readingReady) ? filter : "all";
         const matches = activeFilter === "all" ? hits : hits.filter(row => {
@@ -666,13 +690,9 @@ window.__ModuleLoader__.load({
         const choose = id => {
           // Recheck the authoritative lists at activation: a row can be archived
           // or removed between rendering and the user's Enter/click.
-          const exists = sessionSearchRows(ctx.sessions.list.getSnapshot(), ctx.workspaces.list.getSnapshot(), { current }).some(row => row.id === id);
-          if (!exists) { setMessage("这个会话已不可用，请选择其他会话。"); return; }
+          if (!openableSessions().has(id)) { setUnavailable(true); return; }
           closeSessionSearch(false);
-          area = "conversation"; target = undefined;
-          requestNavigation(undefined, true, { selectSession: id, awaitSessionChange: mounted() !== id });
-          try { ctx.uiWorkspace.openSession(id); }
-          catch { cancelPending(); take(); tell("会话打开失败，请重试。"); }
+          navigateSession(id);
           publish();
         };
         const onKeyDown = event => {
@@ -698,7 +718,7 @@ window.__ModuleLoader__.load({
             }
           }
         };
-        return createPortal(h("dialog", { ref: dialogRef, className: "sc-root sc-dialog sc-session-search", "aria-label": "搜索会话", "aria-modal": true,
+        return createPortal(h("dialog", { ref: dialogRef, className: "sc-root sc-dialog sc-session-search", "aria-label": copy.search, "aria-modal": true,
           onKeyDown, onClose: close,
           onCancel: event => { event.preventDefault(); if (!composing.current) close(); },
           onClick: event => {
@@ -707,21 +727,21 @@ window.__ModuleLoader__.load({
             if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) close();
           } },
           h("header", { className: "sc-search-header" },
-            h("input", { ref: inputRef, type: "text", role: "combobox", "aria-label": "搜索会话名称或工作区", "aria-autocomplete": "list", "aria-expanded": true,
+            h("input", { ref: inputRef, type: "text", role: "combobox", "aria-label": copy.searchLabel, "aria-autocomplete": "list", "aria-expanded": true,
               "aria-controls": "sc-session-results", "aria-activedescendant": selected ? `sc-session-result-${selected.id}` : undefined,
-              placeholder: "搜索会话名称或工作区…", value: query, autoComplete: "off", spellCheck: false,
+              placeholder: copy.searchPlaceholder, value: query, autoComplete: "off", spellCheck: false,
               onCompositionStart: () => { composing.current = true; }, onCompositionEnd: () => { composing.current = false; },
-              onChange: event => { setQuery(event.target.value); setSelectedId(undefined); setMessage(""); } }),
-            h("button", { ref: closeRef, type: "button", "aria-label": "关闭搜索", onClick: close }, "×")),
-          store && h("div", { className: "sc-search-filters", role: "radiogroup", "aria-label": "按会话状态筛选" },
-            [["all", "全部"], ["pending", "待处理"], ["unread", "未读"]].map(([value, label]) =>
-              h("label", { key: value, title: value === "unread" && !readingReady ? "当前无法读取未读状态" : undefined },
+              onChange: event => { setQuery(event.target.value); setSelectedId(undefined); setUnavailable(false); } }),
+            h("button", { ref: closeRef, type: "button", "aria-label": copy.closeSearch, onClick: close }, "×")),
+          store && h("div", { className: "sc-search-filters", role: "radiogroup", "aria-label": copy.filter },
+            [["all", copy.all], ["pending", copy.pending], ["unread", copy.unread]].map(([value, label]) =>
+              h("label", { key: value, title: value === "unread" && !readingReady ? copy.unreadUnavailable : undefined },
                 h("input", { type: "radio", name: "sc-session-filter", value, checked: activeFilter === value, disabled: value === "unread" && !readingReady,
-                onChange: () => { setFilter(value); setSelectedId(undefined); setMessage(""); } }), h("span", null, label)))),
-          h("p", { className: "sc-search-status", role: "status" }, message || (loading ? "正在加载会话…" : matches.length
-            ? `${query.trim() ? "搜索结果" : "最近访问优先"} · ${matches.length} 个会话${matches.length > rows.length ? "，显示前 100 个，请输入关键词缩小范围" : ""}`
-            : query.trim() ? "没有匹配的会话，试试其他关键词。" : activeFilter === "pending" ? "没有待处理的会话。" : activeFilter === "unread" ? "没有未读会话。" : "暂无可搜索的会话。")),
-          h("div", { id: "sc-session-results", className: "sc-search-results", role: "listbox", "aria-label": "会话搜索结果", "aria-busy": loading },
+                onChange: () => { setFilter(value); setSelectedId(undefined); setUnavailable(false); } }), h("span", null, label)))),
+          h("p", { className: "sc-search-status", role: "status" }, unavailable ? copy.unavailableSession : (loading ? copy.loading : matches.length
+            ? `${query.trim() ? copy.results : copy.recentFirst} · ${matches.length === 1 ? copy.oneSession : formatMessage(copy.sessionCount, { count: matches.length })}${matches.length > rows.length ? copy.limitResults : ""}`
+            : query.trim() ? copy.noMatches : activeFilter === "pending" ? copy.noPending : activeFilter === "unread" ? copy.noUnread : copy.noSessions)),
+          h("div", { id: "sc-session-results", className: "sc-search-results", role: "listbox", "aria-label": copy.searchResults, "aria-busy": loading },
             rows.map(row => {
               const status = statuses?.get(row.id);
               const pending = status?.pendingInteraction;
@@ -729,11 +749,11 @@ window.__ModuleLoader__.load({
               "data-sc-workspace-match": row.workspaceMatch,
               "aria-selected": row.id === selected?.id, tabIndex: -1, title: `${row.title}\n${row.workspace}`, onPointerDown: event => event.preventDefault(), onClick: () => choose(row.id) },
               h("span", { className: "sc-search-text" }, h("strong", null, row.title), h("small", null, row.workspace)),
-              pending && h("span", { className: "sc-search-pending" }, pendingLabels.get(pending.kind) || "待处理"),
-              readingReady && status?.completionUnread && h("span", { className: "sc-search-unread" }, "未读"),
-              h("span", { className: "sc-muted" }, row.current ? "当前" : row.recent ? "最近访问" : ""));
+              pending && h("span", { className: "sc-search-pending" }, copy.pendingLabels[pending.kind] || copy.pending),
+              readingReady && status?.completionUnread && h("span", { className: "sc-search-unread" }, copy.unread),
+              h("span", { className: "sc-muted" }, row.current ? copy.current : row.recent ? copy.recent : ""));
             })),
-          h("footer", { className: "sc-search-footer" }, h("span", null, keyCaps("↑ ↓"), " 选择"), h("span", null, keyCaps("Enter"), " 打开"), h("span", null, keyCaps("Esc"), " 返回"))), document.body);
+          h("footer", { className: "sc-search-footer" }, h("span", null, keyCaps("↑ ↓"), copy.select), h("span", null, keyCaps("Enter"), copy.open), h("span", null, keyCaps("Esc"), copy.back))), document.body);
       }
 
       function FocusCue() {
@@ -858,6 +878,10 @@ window.__ModuleLoader__.load({
         const [candidate, setCandidate] = React.useState();
         const [nativeMessage, setNativeMessage] = React.useState("");
         const [busy, setBusy] = React.useState(false);
+        React.useEffect(() => {
+          setMessage(storageError);
+          setNativeMessage("");
+        }, [copy]);
         const capture = React.useRef(null), heldBinding = React.useRef(), recordingToken = React.useRef(0), nativeRevision = React.useRef();
         const preferencesLive = React.useRef(false), savingNative = React.useRef(false);
         React.useEffect(() => {
@@ -882,18 +906,18 @@ window.__ModuleLoader__.load({
             await ctx.shortcuts.recording(true);
             if (token !== recordingToken.current || !alive) { await ctx.shortcuts.recording(false); return; }
             setRecording(true);
-          } catch { setNativeMessage("当前无法录制快捷键，原有快捷键保持有效。"); }
+          } catch { setNativeMessage(copy.recordFailed); }
         };
         const describeNative = binding => {
           try {
             const described = ctx.shortcuts.describeBinding(binding);
             const conflicts = described.conflicts.filter(other => other !== RETURN_ID);
             if (described.issue || conflicts.length) {
-              setNativeMessage(conflicts.length ? "这个组合已被 DSH 占用，请换一个。" : "这个组合不能用于回到快捷模式。");
+              setNativeMessage(conflicts.length ? copy.taken : copy.notAllowed);
               return;
             }
             return described;
-          } catch { setNativeMessage("无法识别这个组合，请换一个。"); }
+          } catch { setNativeMessage(copy.unknownKey); }
         };
         const finishRecording = binding => {
           heldBinding.current = undefined;
@@ -905,9 +929,9 @@ window.__ModuleLoader__.load({
           event.preventDefault(); event.stopPropagation();
           if (event.repeat || event.isComposing || event.nativeEvent?.isComposing || /^(Meta|Control|Shift|Alt)/.test(event.code)) return;
           if ((event.key === "Escape" || event.code === "Escape") && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
-            stopRecording(); setNativeMessage("已取消录制"); return;
+            stopRecording(); setNativeMessage(copy.cancelled); return;
           }
-          if (!event.metaKey && !event.ctrlKey && !event.altKey) { setNativeMessage("请搭配 ⌘、Ctrl 或 Option，避免占用日常打字单键。"); return; }
+          if (!event.metaKey && !event.ctrlKey && !event.altKey) { setNativeMessage(copy.modifier); return; }
           const modifiers = [];
           if (event.metaKey) modifiers.push("primary");
           if (event.ctrlKey) modifiers.push("control");
@@ -934,10 +958,10 @@ window.__ModuleLoader__.load({
             if (!alive || !preferencesLive.current) return;
             const result = await ctx.shortcuts.edit(operation, expectedRevision);
             if (!alive || !preferencesLive.current) return;
-            if (result.status === "saved") { setCandidate(undefined); setNativeMessage("已保存，下次启动仍然有效。"); }
-            else setNativeMessage(result.status === "stale" ? "快捷键配置已变化，请重试。" : result.status === "conflict" ? "这个组合与其他快捷键冲突，原有键位保持有效。" : "保存失败，原有键位保持有效。");
+            if (result.status === "saved") { setCandidate(undefined); setNativeMessage(copy.nativeSaved); }
+            else setNativeMessage(result.status === "stale" ? copy.nativeChanged : result.status === "conflict" ? copy.nativeConflict : copy.nativeFailed);
           } catch {
-            if (alive && preferencesLive.current) setNativeMessage("保存失败，原有键位保持有效。");
+            if (alive && preferencesLive.current) setNativeMessage(copy.nativeFailed);
           } finally {
             savingNative.current = false;
             if (alive && preferencesLive.current) setBusy(false);
@@ -953,58 +977,59 @@ window.__ModuleLoader__.load({
         const save = () => {
           const error = saveConfig(draft, expected);
           if (error) setMessage(error);
-          else { setExpected(raw); setDraft(structuredClone(config)); setMessage("快捷键设置已保存"); }
+          else { setExpected(raw); setDraft(structuredClone(config)); setMessage(copy.saved); }
         };
         const row = returnRow();
-        const state = !row ? "未注册" : !row.binding ? "" : row.conflicts?.length ? "与其他快捷键冲突，未启用" : row.issue ? "不可用" : "";
+        const state = !row ? copy.notRegistered : !row.binding ? "" : row.conflicts?.length ? copy.disabled : row.issue ? copy.unavailable : "";
         const copyRow = copyUrlRow();
-        const copyState = !copyRow ? "未注册" : !copyRow.binding ? "" : copyRow.conflicts?.length ? "与其他快捷键冲突，未启用" : copyRow.issue ? "不可用" : "";
+        const copyState = !copyRow ? copy.notRegistered : !copyRow.binding ? "" : copyRow.conflicts?.length ? copy.disabled : copyRow.issue ? copy.unavailable : "";
         const matchedPreset = row?.binding && RETURN_PRESETS.find(preset => sameBinding(row.binding, preset.binding))?.key;
         const commandEscape = !row?.binding?.secondCode && row?.binding?.code === "Escape" && row.binding.modifiers?.length === 1 && ["meta", "primary"].includes(row.binding.modifiers[0]);
-        const groups = ["区域", "操作", "跳转"];
-        return h("section", { className: "sc-preferences", "aria-label": "Shortcutter 设置" },
+        const groups = Object.keys(copy.groups);
+        // A user can begin editing before navigation to the settings page settles.
+        return h("section", { className: "sc-preferences", "aria-label": copy.settings, onFocusCapture: cancelPending },
           h("div", { className: "sc-settings-body" },
             h("section", { className: "sc-preference-section" },
-              h("h3", null, "回到快捷模式"),
-              h("p", null, "对话、侧栏与页面内按 Esc；终端与网页使用下方组合键。"),
+              h("h3", null, copy.returnMode),
+              h("p", null, copy.returnDescription),
               h("div", { className: "sc-native-row" },
-                h("span", { className: "sc-native-key", "data-sc-return": RETURN_ID }, row?.binding ? row.keys.join(" ") : "未绑定"),
-                RETURN_PRESETS.map(preset => h("button", { type: "button", key: preset.key, "aria-pressed": !recording && !candidate && matchedPreset === preset.key, onClick: () => selectPreset(preset), disabled: busy || !row }, preset.label)),
-                h("button", { type: "button", "aria-pressed": recording || !!candidate || (!!row?.binding && !matchedPreset), onClick: start, disabled: busy || recording || !row }, "自定义…"),
+                h("span", { className: "sc-native-key", "data-sc-return": RETURN_ID }, row?.binding ? row.keys.join(" ") : copy.unbound),
+                RETURN_PRESETS.map(preset => h("button", { type: "button", key: preset.key, "aria-pressed": !recording && !candidate && matchedPreset === preset.key, onClick: () => selectPreset(preset), disabled: busy || !row }, preset.reset ? copy.defaultReturn : "⌃ Esc")),
+                h("button", { type: "button", "aria-pressed": recording || !!candidate || (!!row?.binding && !matchedPreset), onClick: start, disabled: busy || recording || !row }, copy.custom),
                 state && h("span", { className: "sc-muted" }, state)),
               commandEscape && h("p", { className: "sc-muted", "data-sc-system-note": "" },
-                "⌘ Esc 若被 macOS“游戏叠层”拦截，可在系统设置 → 键盘快捷键 → 调度中心里取消勾选“游戏叠层”，或改用 ⌥ Esc / ⌃ Esc。"),
-              recording && h("input", { ref: capture, className: "sc-capture", readOnly: true, value: "", placeholder: "按下组合键 · Esc 取消", "aria-label": "录制回到快捷模式快捷键",
+                copy.gameOverlay),
+              recording && h("input", { ref: capture, className: "sc-capture", readOnly: true, value: "", placeholder: copy.recordHint, "aria-label": copy.record,
                 onKeyDown: record, onKeyUp: release, onBlur: () => { heldBinding.current = undefined; } }),
               candidate && h("div", { className: "sc-native-row" },
-                h("span", null, "新组合：", candidate.keys.join(" ")),
-                h("button", { type: "button", disabled: busy, onClick: () => candidate && applyNative({ type: "set", id: RETURN_ID, binding: candidate.binding }) }, "保存组合"),
-                h("button", { type: "button", disabled: busy, onClick: () => { setCandidate(undefined); setNativeMessage(""); } }, "取消")),
+                h("span", null, copy.newBinding, " ", candidate.keys.join(" ")),
+                h("button", { type: "button", disabled: busy, onClick: () => candidate && applyNative({ type: "set", id: RETURN_ID, binding: candidate.binding }) }, copy.saveBinding),
+                h("button", { type: "button", disabled: busy, onClick: () => { setCandidate(undefined); setNativeMessage(""); } }, copy.cancel)),
               h("p", { className: "sc-status", role: "status" }, nativeMessage)),
             h("section", { className: "sc-preference-section" },
-              h("h3", null, "复制网址或文件路径"),
-              h("p", null, "网页标签复制网址，文件预览复制完整路径。在对话中输入时也可使用，可在 DSH 快捷键设置中修改。"),
+              h("h3", null, copy.copyTitle),
+              h("p", null, copy.copyDescription),
               h("div", { className: "sc-native-row" },
-                h("span", { className: "sc-native-key", "data-sc-copy-url": COPY_URL_ID }, copyRow?.binding ? copyRow.keys.join(" ") : "未绑定"),
+                h("span", { className: "sc-native-key", "data-sc-copy-url": COPY_URL_ID }, copyRow?.binding ? copyRow.keys.join(" ") : copy.unbound),
                 copyState && h("span", { className: "sc-muted" }, copyState))),
             h("section", { className: "sc-preference-section" },
-              h("h3", null, "触发方式"),
+              h("h3", null, copy.activation),
               h("label", { className: "sc-check" },
                 h("input", { type: "checkbox", checked: draft.autoNavigate, onChange: e => setDraft({ ...draft, autoNavigate: e.target.checked }) }),
-                h("span", null, "默认开启快捷模式（点击输入框打字时自动退出，失焦后恢复）"))),
+                h("span", null, copy.autoNavigate))),
             h("section", { className: "sc-preference-section" },
               h("div", { className: "sc-section-heading" },
                 h("div", null,
-                  h("h3", null, "快捷按键"),
-                  h("p", null, "支持单键、Tab / Shift+Tab，或 g / n 加一个键；g、n、? 固定保留，留空取消绑定。")),
-                h("button", { type: "button", onClick: () => setDraft({ ...draft, bindings: defaultConfig().bindings }) }, "恢复默认键位")),
+                  h("h3", null, copy.shortcuts),
+                  h("p", null, copy.shortcutHelp)),
+                h("button", { type: "button", onClick: () => setDraft({ ...draft, bindings: defaultConfig().bindings }) }, copy.reset)),
               h("div", { className: "sc-binding-groups" }, groups.map(group => h("div", { className: "sc-binding-group", key: group },
-                h("div", { className: "sc-group-title" }, group),
+                h("div", { className: "sc-group-title" }, copy.groups[group]),
                 h("div", { className: "sc-binding-grid" }, COMMANDS.filter(c => c.group === group).map(command => h("label", { className: "sc-binding-row", key: command.id },
-                  h("span", null, command.label),
-                  h("input", { "aria-label": command.label, value: draft.bindings[command.id], placeholder: "未绑定", maxLength: 16, spellCheck: false, autoCapitalize: "off", autoComplete: "off", onChange: e => setDraft({ ...draft, bindings: { ...draft.bindings, [command.id]: e.target.value } }) }))))
+                  h("span", null, copy.commands[command.id]),
+                  h("input", { "aria-label": copy.commands[command.id], value: draft.bindings[command.id], placeholder: copy.unbound, maxLength: 16, spellCheck: false, autoCapitalize: "off", autoComplete: "off", onChange: e => setDraft({ ...draft, bindings: { ...draft.bindings, [command.id]: e.target.value } }) }))))
               ))))),
-          h("footer", { className: "sc-preferences-footer" }, h("p", { role: "status", className: "sc-status" }, message), h("button", { type: "button", className: "sc-primary", onClick: save, disabled: !!recording || busy }, "保存设置")));
+          h("footer", { className: "sc-preferences-footer" }, h("p", { role: "status", className: "sc-status" }, message), h("button", { type: "button", className: "sc-primary", onClick: save, disabled: !!recording || busy }, copy.save)));
       }
 
       function Panel() {
@@ -1118,28 +1143,46 @@ window.__ModuleLoader__.load({
           navigationScope && h("div", { className: "sc-anchor", tabIndex: -1, "aria-hidden": true, ref: el => { scopeAnchor = el; } }),
           h(FocusCue),
           navigating && prefix === "g" && !navigationScope && !activePanel() && h(TabBadges),
-          navigating && (hints || (prefix && prefixShown) || entryHint) && h("section", { className: "sc-panel", "aria-label": "快捷模式提示",
+          navigating && (hints || (prefix && prefixShown) || entryHint) && h("section", { className: "sc-panel", "aria-label": copy.guide,
             onPointerMove: hoverMove, onFocusCapture: pauseHint,
             onPointerLeave: event => { hoverPoint = undefined; if (!event.currentTarget.contains(document.activeElement)) resumeHint(); },
             onBlurCapture: event => { if (!event.currentTarget.contains(event.relatedTarget) && !event.currentTarget.matches(":hover")) resumeHint(); } },
-            h("header", { className: "sc-panel-header" }, h("span", { className: "sc-panel-title" }, h("span", { className: "sc-dot", "aria-hidden": true }), prefix === "g" ? "跳转" : prefix === "n" ? "新建" : "快捷"), h("span", { className: "sc-muted" }, surfaceLabel()),
-              h("button", { type: "button", className: "sc-icon-button", "aria-label": "Shortcutter 设置", title: "Shortcutter 设置", onPointerDown: keepFocus, onClick: () => run("pluginSettings") }, "⚙")),
+            h("header", { className: "sc-panel-header" }, h("span", { className: "sc-panel-title" }, h("span", { className: "sc-dot", "aria-hidden": true }), prefix === "g" ? copy.groups.go : prefix === "n" ? copy.new : copy.short), h("span", { className: "sc-muted" }, surfaceLabel()),
+              h("button", { type: "button", className: "sc-icon-button", "aria-label": copy.settings, title: copy.settings, onPointerDown: keepFocus, onClick: () => run("pluginSettings") }, "⚙")),
             h("div", { className: "sc-grid" },
-              items.map(c => h("button", { type: "button", className: "sc-key-row", key: c.id, "data-sc-command": c.id, onPointerDown: keepFocus, onClick: () => run(c.id) }, h("span", { className: "sc-keys" }, keyCaps(prefix ? config.bindings[c.id].split(" ")[1] : config.bindings[c.id])), h("span", null, c.id === "closeTab" ? (navigationScope ? "关闭设置" : activePanel() ? "关闭当前页面" : "关闭当前工具标签") : c.label))),
-              gTabCount > 0 && h("button", { type: "button", className: "sc-key-row", key: "tab-digits", "data-sc-command": "tab:0", onPointerDown: keepFocus, onClick: () => run("tab:0") }, h("span", { className: "sc-keys" }, keyCaps(gTabCount > 1 ? `1-${gTabCount}` : "1")), h("span", null, "切换工具标签"))),
-            !prefix && h("div", { className: "sc-prefix-row" }, [ ["n", "新建"], ["g", "跳转"] ].map(([key, label]) => h("button", { type: "button", key, onPointerDown: keepFocus, onClick: () => { clearHint(); enterPrefix(key, true); hints = false; focusScopeAnchor(navigationScope).focus({ preventScroll: true }); publish(); } }, h("span", { className: "sc-keys" }, keyCaps(key)), label, h("span", { className: "sc-chevron", "aria-hidden": true }, "›")))),
-            h("footer", { className: "sc-panel-footer" }, h("span", null, prefix === "n" ? "新建后直接进入输入" : prefix ? "依次按键" : navigationScope ? "设置内 Esc 回到快捷模式或关闭" : area === "sidebar" ? "侧栏内 Esc 回到快捷模式" : area === "conversation" ? (activePanel() ? "页内 Esc 回到快捷模式" : "对话内 Esc 回到快捷模式") : `${returnLabel()} 回到快捷模式`), h("span", null, "esc ", prefix ? "返回" : "收起"))),
+              items.map(c => h("button", { type: "button", className: "sc-key-row", key: c.id, "data-sc-command": c.id, onPointerDown: keepFocus, onClick: () => run(c.id) }, h("span", { className: "sc-keys" }, keyCaps(prefix ? config.bindings[c.id].split(" ")[1] : config.bindings[c.id])), h("span", null, c.id === "closeTab" ? (navigationScope ? copy.closeSettings : activePanel() ? copy.closePage : copy.closeTool) : copy.commands[c.id]))),
+              gTabCount > 0 && h("button", { type: "button", className: "sc-key-row", key: "tab-digits", "data-sc-command": "tab:0", onPointerDown: keepFocus, onClick: () => run("tab:0") }, h("span", { className: "sc-keys" }, keyCaps(gTabCount > 1 ? `1-${gTabCount}` : "1")), h("span", null, copy.jumpTool))),
+            !prefix && h("div", { className: "sc-prefix-row" }, [ ["n", copy.new], ["g", copy.groups.go] ].map(([key, label]) => h("button", { type: "button", key, onPointerDown: keepFocus, onClick: () => { clearHint(); enterPrefix(key, true); hints = false; focusScopeAnchor(navigationScope).focus({ preventScroll: true }); publish(); } }, h("span", { className: "sc-keys" }, keyCaps(key)), label, h("span", { className: "sc-chevron", "aria-hidden": true }, "›")))),
+            h("footer", { className: "sc-panel-footer" }, h("span", null, prefix === "n" ? copy.newHint : prefix ? copy.prefixHint : navigationScope ? copy.settingsHint : area === "sidebar" ? copy.sideHint : area === "conversation" ? (activePanel() ? copy.pageHint : copy.chatHint) : formatMessage(copy.returnHint, { shortcut: returnLabel() })), h("span", null, "esc ", prefix ? copy.goBack : copy.hide))),
           notice && h("div", { role: "status", className: "sc-notice", "data-sc-compact": noticeCompact ? "" : undefined }, notice));
         return h("div", { className: "sc-root", ref: el => { root = el; }, "data-sc-navigation": navigating ? "true" : "false", "data-sc-area": surfaceArea(), "data-sc-prefix": prefix },
-          h("div", { id: "sc-navigation-anchor", ref: el => { anchor = el; }, className: "sc-anchor", tabIndex: -1, role: "group", "aria-label": `快捷模式，按 ? 显示快捷键，${config.bindings.enter || "点击"}进入内容` }),
+          h("div", { id: "sc-navigation-anchor", ref: el => { anchor = el; }, className: "sc-anchor", tabIndex: -1, role: "group", "aria-label": formatMessage(copy.anchorHint, { enter: config.bindings.enter || copy.click }) }),
           // shell.overlay is below fullscreen tools (20 vs 40). Keep our anchor
           // in that slot for layout ownership, but paint our pointer-transparent
           // cues and on-demand help outside its stacking context. Settings still
           // need their own modal top layer.
           createPortal(overlay, navigationScope || document.body),
           searchRequest && h(SessionSearch, { key: searchRequest.id, request: searchRequest }),
-          !navigating && !available && h("button", { type: "button", className: "sc-peek", onClick: () => take(undefined, true, null, true) }, "回到快捷模式"));
+          !navigating && !available && h("button", { type: "button", className: "sc-peek", onClick: () => take(undefined, true, null, true) }, copy.returnMode));
       }
+
+      // Redraw the mounted components in place so language changes preserve
+      // the query, focus and unsaved key bindings.
+      ctx.effect(() => {
+        const changed = () => {
+          const next = currentCopy();
+          if (copy === next) return;
+          copy = next;
+          notice = "";
+          clearTimeout(noticeTimer);
+          if (storageError) {
+            const loaded = readConfig(raw, copy);
+            storageError = loaded.error || loaded.notice || "";
+          }
+          publish(true);
+        };
+        return locale?.subscribe?.(changed) ?? ctx.on?.("locale/change", changed);
+      }, "shortcutter.locale");
 
       // Older hosts keep the metadata switcher when the status service is absent.
       ctx.inject(["uiSession", "uiSession.sessionStatus"], scope => {
@@ -1159,7 +1202,7 @@ window.__ModuleLoader__.load({
       }, Preferences)), "shortcutter.settings");
       ctx.effect(() => {
         const command = {
-          id: RETURN_ID, label: () => "Shortcutter · 回到快捷模式", aliases: [],
+          id: RETURN_ID, label: () => copy.nativeReturn, aliases: [],
           defaults: { "desktop:macos": DEFAULT_RETURN_BINDING },
           regions: ["page", "editable", "terminal"], modals: ["settings"],
           resolve: input => {
@@ -1179,7 +1222,7 @@ window.__ModuleLoader__.load({
       }, "shortcutter.return");
       ctx.effect(() => {
         const command = {
-          id: COPY_URL_ID, label: () => "Shortcutter · 复制网址或文件路径",
+          id: COPY_URL_ID, label: () => copy.nativeCopy,
           aliases: ["copy url", "copy browser url", "copy file path", "复制网址", "复制浏览器网址", "复制文件路径"],
           defaults: { "desktop:macos": DEFAULT_COPY_URL_BINDING },
           regions: ["page", "editable", "terminal"], modals: [],
@@ -1266,8 +1309,7 @@ window.__ModuleLoader__.load({
           }
           if (seenSession && id === mountedSession) return;
           seenSession = true; mountedSession = id;
-          if (lastSession && id && id !== lastSession) previousSession = lastSession;
-          if (id) { lastSession = id; sessionHistory = [id, ...sessionHistory.filter(item => item !== id)].slice(0, 100); }
+          if (id) sessionHistory = [id, ...sessionHistory.filter(item => item !== id)].slice(0, 100);
           if (pending?.selectSession && !id) return;
           if (pending?.selectSession === id && id) {
             pending = { ...pending, session: id, awaitSessionChange: false };
@@ -1412,7 +1454,7 @@ window.__ModuleLoader__.load({
         const storage = event => {
           if (event.key !== STORAGE_KEY || event.storageArea !== localStorage) return;
           raw = event.newValue;
-          const loaded = readConfig(raw);
+          const loaded = readConfig(raw, copy);
           if (loaded.config) { config = loaded.config; storageError = loaded.notice || ""; }
           else storageError = loaded.error;
           prefix = ""; hints = false; clearHint(); cancelPending(); navigationObserver.refresh(); publish();

@@ -10,6 +10,17 @@ export async function assembleClient(read) {
     const content = await read('src/' + file);
     if (name === 'CSS') return [marker, `const STYLE = ${JSON.stringify(content)};`];
     let source = content.replace(/^export /gm, '');
+    // The standalone DSH client cannot import JSON at runtime. Use the same
+    // locale files as the package and Node tests, including for git baselines.
+    if (name === 'CORE') {
+      for (const lang of ['zh', 'en']) {
+        const file = 'locale/' + lang + '.json';
+        const statement = 'import ' + lang + ' from "../' + file + '" with { type: "json" };';
+        if (!source.includes(statement)) continue;
+        const dictionary = JSON.parse(await read(file));
+        source = source.replace(statement, () => 'const ' + lang + ' = ' + JSON.stringify(dictionary) + ';');
+      }
+    }
     const searchImport = 'import { TextSearchIndex } from "./vendor/text-search.js";';
     if (name === 'SESSION_SEARCH' && source.includes(searchImport)) {
       const library = await read('src/vendor/text-search.js');

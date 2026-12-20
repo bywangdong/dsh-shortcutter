@@ -33,6 +33,65 @@ export async function pluginChecks(createPage) {
     catch (error) { results.push({ name, pass: false, error: String(error) }); }
     finally { await page.close(); }
   }
+  await check('live language changes preserve the session query, focus, draft shortcuts and native action labels', async page => {
+    await ready(page);
+    await key(page, 'KeyF');
+    const search = page.getByRole('combobox');
+    await search.fill('Browser');
+    const language = async active => {
+      await page.evaluate(active => window.fixture.locale.set({ active }), active);
+      await settle(page);
+    };
+    await language('en-US');
+    assert.equal(await page.getByRole('dialog', { name: 'Find session' }).count(), 1);
+    assert.equal(await search.inputValue(), 'Browser');
+    assert.equal(await search.evaluate(el => document.activeElement === el), true);
+    assert.equal(await page.locator('.sc-search-status').textContent(), 'Search results · 1 session');
+    assert.equal(await page.evaluate(() => window.fixture.commands.get('shortcutter.copyUrl').label()), 'Shortcutter · Copy URL or file path');
+    await page.keyboard.press('Escape'); await ready(page);
+    await key(page, 'Slash', { shift: true }); await settle(page);
+    assert.equal(await page.locator('[data-sc-command="searchSessions"] span:last-child').innerText(), 'Find session');
+    await page.getByLabel('Shortcutter settings').click();
+    const field = page.getByLabel('Find session', { exact: true });
+    await field.fill('x');
+    await language('zh-CN');
+    const renamed = page.getByLabel('搜索会话', { exact: true });
+    assert.equal(await renamed.inputValue(), 'x');
+    assert.equal(await renamed.evaluate(el => document.activeElement === el), true);
+    await page.evaluate(() => window.fixture.dispose());
+    assert.equal(await page.evaluate(() => window.fixture.locale.listenerCount()), 0);
+  });
+  const previous = async page => {
+    await key(page, 'KeyG'); await key(page, 'KeyB'); await ready(page);
+  };
+  await check('g b skips hidden and archived visits, then alternates valid sessions across workspaces', async page => {
+    await ready(page);
+    await page.evaluate(() => {
+      const f = window.fixture, list = f.sessionList.getSnapshot(), workspaces = f.workspaceList.getSnapshot();
+      f.sessionList.set({ ...list, ids: [...list.ids, 'side'], byId: { ...list.byId,
+        side: { origin: 'side', parentId: 's1' }, s1: { ...list.byId.s1, origin: 'rewind', parentId: 's2' } } });
+      for (const id of ['s2', 'side', 's3']) f.commitSession(id, 'open');
+      f.workspaceList.set({ ...workspaces, archivedSessionIds: ['s2'] });
+    });
+    await ready(page);
+    await previous(page); await previous(page);
+    assert.deepEqual(await page.evaluate(() => window.fixture.workspace.openedSessions), ['s1', 's3']);
+  });
+  for (const reason of ['archived', 'deleted']) {
+    await check('g b keeps the current session when the only other visit is ' + reason, async page => {
+      await ready(page);
+      await page.evaluate(reason => {
+        const f = window.fixture;
+        f.commitSession('s2', 'open');
+        if (reason === 'archived') f.workspaceList.set({ ...f.workspaceList.getSnapshot(), archivedSessionIds: ['s1'] });
+        else f.sessionList.set({ ...f.sessionList.getSnapshot(), ids: ['s2', 's3'] });
+      }, reason);
+      await ready(page); await previous(page);
+      assert.deepEqual(await page.evaluate(() => window.fixture.workspace.openedSessions), []);
+      assert.equal(await page.evaluate(() => window.fixture.sidebarRight.mounted.getSnapshot()), 's2');
+      assert.match(await page.locator('.sc-notice').textContent(), /上一个会话/);
+    });
+  }
   await check('f searches real session metadata without switching until Enter, then returns to Shortcut Mode', async page => {
     await ready(page);
     await key(page, 'KeyF'); await page.getByRole('combobox').waitFor();
@@ -715,6 +774,27 @@ export async function pluginChecks(createPage) {
     assert.equal(await page.evaluate(() => window.fixture.navigate({ source: 'webview', target: window.testWebview })), 'blocked');
     assert.equal(await page.evaluate(() => window.outerFocusCalls), 0);
   });
+  await check('R and c use native fullscreen state even if the presentation DOM is stale', async page => {
+    await ready(page);
+    await key(page, 'KeyR'); await ready(page);
+    await page.evaluate(() => {
+      const api = window.fixture.sidebarRight;
+      api.toggleExpanded = api.toggleFullscreen = () => { throw Error('Unexpected legacy call'); };
+    });
+    await key(page, 'KeyR', { shift: true }); await ready(page);
+    assert.equal(await page.evaluate(() => window.fixture.sidebarRight.isFullscreen()), true);
+    await page.evaluate(() => { document.querySelector('[data-sidebar-right-panel]').dataset.sidebarRightPanel = 'push'; });
+    await key(page, 'KeyC'); await ready(page);
+    assert.equal(await page.evaluate(() => window.fixture.sidebarRight.isFullscreen()), false);
+    assert.equal(await page.locator('.sc-notice').count(), 0);
+  });
+  await check('older hosts retain fullscreen and return to the conversation with c', async page => {
+    await ready(page);
+    await key(page, 'KeyR', { shift: true }); await ready(page);
+    assert.equal(await page.locator('[data-sidebar-right-panel="fullscreen"]').count(), 1);
+    await key(page, 'KeyC'); await ready(page);
+    assert.equal(await page.locator('[data-sidebar-right-panel="fullscreen"]').count(), 0);
+  }, { legacyFullscreen: true });
   await check('Shift+R opens a collapsed panel directly in fullscreen and restores it without replacing content', async page => {
     await ready(page);
     await page.evaluate(() => { window.originalAddress = document.getElementById('address'); window.originalAddress.value = 'keep this address'; });
@@ -1234,7 +1314,7 @@ export async function pluginChecks(createPage) {
     assert.equal(await page.getByLabel('上一个工具标签').inputValue(), '[');
     assert.equal(await page.getByLabel('下一个工具标签').inputValue(), ']');
   });
-  await check('Shift+Cmd+C copies browser URL from focused webview without stealing focus and falls back past about:blank', async page => {
+  await check('Shift+Cmd+C copies browser URL from focused webview without stealing focus and rejects address drafts on about:blank', async page => {
     await unfocusedWebview(page);
     await freezeClock(page);
     await page.evaluate(() => {
@@ -1274,8 +1354,8 @@ export async function pluginChecks(createPage) {
     await page.evaluate(() => { window.testWebview.getURL = () => 'about:blank#lease-123'; });
     assert.equal(await page.evaluate(() => window.fixture.navigate({ source: 'webview', target: window.testWebview }, 'shortcutter.copyUrl')), 'handled');
     await advance(page, 20);
-    assert.deepEqual(await page.evaluate(() => window.copiedPayloads.at(-1)), 'https://fallback.example/path');
-    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '已复制网址 · fallback.example');
+    assert.deepEqual(await page.evaluate(() => window.copiedPayloads), ['https://github.com/bywangdong/dsh-shortcutter']);
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '当前浏览器还没有可复制的网址。');
   });
   const captureClipboard = page => page.evaluate(() => {
     window.asyncCopied = [];
@@ -1288,7 +1368,11 @@ export async function pluginChecks(createPage) {
     await ready(page);
     await captureClipboard(page);
     await page.evaluate(() => {
-      document.getElementById('address').value = 'https://docs.example.org/guide?page=2';
+      const frame = document.createElement('iframe');
+      frame.dataset.sidebarBrowserFrame = '';
+      frame.src = 'http://shortcutter-review.invalid/guide?page=2';
+      document.querySelector('[data-dockkit-pane]').append(frame);
+      document.getElementById('address').value = 'https://unsubmitted.invalid/draft';
       const composer = document.getElementById('composer');
       composer.focus();
       composer.setSelectionRange(1, 4);
@@ -1296,7 +1380,7 @@ export async function pluginChecks(createPage) {
     await settle(page);
     assert.equal(await page.evaluate(() => window.fixture.navigate({ target: document.getElementById('composer') }, 'shortcutter.copyUrl')), 'handled');
     await settle(page);
-    assert.deepEqual(await page.evaluate(() => window.asyncCopied), ['https://docs.example.org/guide?page=2']);
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), ['http://shortcutter-review.invalid/guide?page=2']);
     assert.deepEqual(await page.evaluate(() => {
       const composer = document.getElementById('composer');
       return {
@@ -1307,7 +1391,7 @@ export async function pluginChecks(createPage) {
         navigating: window.pluginState().navigating
       };
     }), { id: 'composer', value: 'draft', start: 1, end: 4, navigating: false });
-    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '已复制网址 · docs.example.org');
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '已复制网址 · shortcutter-review.invalid');
   });
   const fileAddress = 'dsh-resource://file/session/s1/images/%E5%9B%BE%20%231%20100%25.png';
   const filePath = '/workspace/images/图 #1 100%.png';
@@ -1323,7 +1407,8 @@ export async function pluginChecks(createPage) {
       label.textContent = '…/图 #1 100%.png';
       const split = document.createElement('div');
       split.dataset.dockkitPane = 'p2';
-      split.innerHTML = '<div data-dockkit-content="b1"><form><input id="split-address" value="https://example.org/guide"></form></div>';
+      split.innerHTML = '<div data-dockkit-content="b1"><form><input id="split-address" value="https://unsubmitted.invalid/"></form><webview data-sidebar-browser-frame></webview></div>';
+      split.querySelector('webview').getURL = () => 'https://example.org/guide';
       document.querySelector('[data-sidebar-right-session]').append(split);
       const composer = document.getElementById('composer');
       composer.focus();
@@ -1372,13 +1457,17 @@ export async function pluginChecks(createPage) {
     await ready(page);
     await captureClipboard(page);
     await page.evaluate(() => {
-      document.getElementById('address').value = 'draft';
+      document.getElementById('address').value = 'https://unsubmitted.invalid/draft';
+      document.getElementById('address').focus();
     });
     assert.equal(await page.evaluate(() => window.fixture.navigate({}, 'shortcutter.copyUrl')), 'handled');
     await settle(page);
     assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '当前浏览器还没有可复制的网址。');
     assert.deepEqual(await page.evaluate(() => window.asyncCopied), []);
 
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'address');
+    await page.evaluate(() => window.fixture.navigate());
+    await ready(page);
     await page.evaluate(() => { document.getElementById('address').value = 'https://hidden.example.com'; });
     await key(page, 'KeyE'); await ready(page);
     assert.equal(await page.evaluate(() => window.fixture.navigate({}, 'shortcutter.copyUrl')), 'handled');

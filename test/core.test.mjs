@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { COPY_URL_ID, defaultConfig, validateConfig, readConfig, resolveSequence, tokenFromGesture, cycleIndex, normalizeSequence, normalizeHttpUrl, formatCopiedUrlToast } from '../src/core.js';
+import { COMMANDS, messages, COPY_URL_ID, defaultConfig, validateConfig, readConfig, resolveSequence, tokenFromGesture, cycleIndex, normalizeSequence, normalizeHttpUrl, formatCopiedUrlToast } from '../src/core.js';
 const v5Config=()=>{
   const c=defaultConfig();c.version=5;delete c.bindings.searchSessions;
   return c;
@@ -328,4 +328,36 @@ test('browser URL normalization and copied toast formatting handle HTTP(S) and i
   assert.equal(formatCopiedUrlToast('https://github.com/bywangdong/dsh-shortcutter'),'已复制网址 · github.com');
   assert.equal(formatCopiedUrlToast('http://localhost:3000/app'),'已复制网址 · localhost:3000');
   assert.equal(formatCopiedUrlToast('not-a-url'),'已复制当前网址');
+});
+
+test('English and Chinese cover the same UI, placeholders, commands, and setting groups', () => {
+  const zh = messages('zh-CN'), en = messages('en-US');
+  const compare = (a, b) => {
+    assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort());
+    for (const key of Object.keys(a)) {
+      if (typeof a[key] === 'object') compare(a[key], b[key]);
+      else {
+        assert.ok(a[key].trim() && b[key].trim(), key);
+        assert.deepEqual((a[key].match(/\{\w+\}/g) || []).sort(), (b[key].match(/\{\w+\}/g) || []).sort(), key);
+        assert.doesNotMatch(b[key], /\p{Script=Han}/u, key);
+      }
+    }
+  };
+  compare(zh, en);
+  for (const command of COMMANDS) assert.ok(en.commands[command.id] && en.groups[command.group]);
+  assert.equal(messages('en'), en);
+  assert.equal(messages(undefined), zh);
+});
+
+test('English validation, migration, and notices keep the same shortcuts and saved config', () => {
+  const en = messages('en');
+  const value = defaultConfig();
+  value.bindings.searchSessions = 'b';
+  assert.match(validateConfig(value, en).error, /Toggle browser.*Find session/);
+  const old = v5Config();
+  old.bindings.files = 'f';
+  const loaded = readConfig(JSON.stringify(old), en);
+  assert.deepEqual(loaded.config, validateConfig(old).config);
+  assert.match(loaded.notice, /Find session.*unbound/);
+  assert.equal(formatCopiedUrlToast('https://example.org/path', en), 'URL copied · example.org');
 });

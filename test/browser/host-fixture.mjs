@@ -10,7 +10,7 @@ body>:not(#frame){-webkit-app-region:no-drag}
 </style><div id="frame"><aside id="sidebar">Sessions</aside><main id="conversation"><input id="composer" value="draft"><button id="ordinary">Ordinary button</button><div id="log"></div></main><aside id="right" data-rightbar-col data-sidebar-right-open="true"><div data-sidebar-right-session="s1" data-sidebar-right-panel="dock"><div data-dockkit-strip></div><div data-dockkit-pane="p1"></div></div></aside><div data-shell-overlay id="overlay"></div></div>`;
 
 export function setup({ instrument = false, openState = 'open', nodes = 2000, autoFullscreen = false, legacySettingsSections = false,
-  hasSessionStatus = true, toolMountDelay = 0, filePaths = {},
+  hasSessionStatus = true, legacyFullscreen = false, toolMountDelay = 0, filePaths = {},
   initialTabs = [{ sessionId: 's1', tabId: 'b1', kind: 'browser' }], activeTabId = initialTabs[0]?.tabId } = {}) {
   window.counts = {};
   window.count = key => { window.counts[key] = (window.counts[key] || 0) + 1; };
@@ -29,6 +29,7 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
     return { getSnapshot: () => value, subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
       set: next => { value = next; for (const fn of [...listeners]) fn(); }, listenerCount: () => listeners.size };
   }
+  const locale = store({ active: 'zh' });
   const session = store({ openState, running: false });
   const sessionList = store({ phase: 'ready', ids: ['s1', 's2', 's3'], byId: {
     s1: { id: 's1', displayTitle: '当前会话', blank: false, updatedAt: 1 },
@@ -190,12 +191,27 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
       openTabs.set(remaining); renderTool(); return 'closed';
     }
   };
+  if (!legacyFullscreen) Object.assign(sidebarRight, {
+    isFullscreen: () => expanded && (autoFullscreen || fullscreen),
+    enterFullscreen() {
+      expanded = true;
+      if (!autoFullscreen) fullscreen = true;
+      if (!active()) sidebarRight.openTab('guide');
+      renderPresentation();
+    },
+    exitFullscreen() {
+      if (!sidebarRight.isFullscreen()) return;
+      if (autoFullscreen) expanded = false;
+      fullscreen = false;
+      renderPresentation();
+    }
+  });
   const ctx = {
     effect(fn) { cleanups.push(fn()); },
     inject(names, fn) { if (hasSessionStatus && names.includes('uiSession.sessionStatus')) fn(ctx); },
     uiSession: { sessionStatus },
     resources: { source: address => ({ getSnapshot: () => ({ value: filePaths[address] ? { absolutePath: filePaths[address] } : undefined }) }) },
-    get(name) { return name === 'pluginNavigation' ? pluginNavigation : undefined; },
+    get(name) { return name === 'pluginNavigation' ? pluginNavigation : name === 'locale' ? locale : undefined; },
     slots: {
       inject(_name, fn) { return fn(); },
       entriesOfSlot(name) {
@@ -256,7 +272,7 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
     document.addEventListener(type, () => window.fixedInput?.({ type: 'reset' }), true);
   }
   window.fixture = {
-    session, sessionList, workspaceList, sessionStatus, terminal, sidebarRight, panelInfo, availablePanels, layout: ctx.layout, emitKey, native, catalog, shortcutConfig, workspace, commands, registeredSlots, pluginNavigation,
+    locale, session, sessionList, workspaceList, sessionStatus, terminal, sidebarRight, panelInfo, availablePanels, layout: ctx.layout, emitKey, native, catalog, shortcutConfig, workspace, commands, registeredSlots, pluginNavigation,
     commitSession(id, openState = 'loading') {
       selectedSession = id; session.set({ openState, running: false }); selectPanel(null);
     },

@@ -22,6 +22,14 @@ test('only openable host-catalog sessions appear; real forks remain, blank and s
   sessions.projectionsBySession={a:{values:{subagentCatalog:[{id:'c'}]}}};
   assert.equal(sessionSearchRows(sessions,workspaces).some(row=>row.id==='c'),false);
 });
+test('side chats stay out of the main list and shared navigation, even with a draft or recent visit', () => {
+  const { sessions, workspaces } = fixtures();
+  sessions.ids.push('side', 'rewind');
+  sessions.byId.side = { title: 'Side', origin: 'side', parentId: 'a', retainedBy: { draft: 1 } };
+  sessions.byId.rewind = { title: 'Rewind', origin: 'rewind', parentId: 'a' };
+  const rows = sessionSearchRows(sessions, workspaces, { current: 'side', history: ['side', 'rewind'] });
+  assert.deepEqual(rows.map(row => row.id), ['rewind', 'b', 'a', 'c', 'fork']);
+});
 test('Chinese, case, full-width letters, and multiple title/workspace terms match literal metadata',()=>{
   const {sessions,workspaces}=fixtures();
   const search=indexSessionRows(sessionSearchRows(sessions,workspaces));

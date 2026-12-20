@@ -1,28 +1,38 @@
+import zh from "../locale/zh.json" with { type: "json" };
+import en from "../locale/en.json" with { type: "json" };
+
+export function messages(locale) {
+  return /^en(?:[-_]|$)/i.test(locale) ? en.ui : zh.ui;
+}
+export function formatMessage(template, values) {
+  return template.replace(/\{(\w+)\}/g, (_, key) => String(values[key]));
+}
+
 // Stable compatibility identifiers: keep existing custom return keys and
 // local preferences when upgrading from dsh-magic-shortcuts to dsh-shortcutter.
 export const RETURN_ID = "magic-shortcuts.navigate";
 export const COPY_URL_ID = "shortcutter.copyUrl";
 export const STORAGE_KEY = "dsh.magic-shortcuts.v1";
 export const COMMANDS = [
-  { id: "sidebar", label: "切换侧栏", key: "s", group: "区域" },
-  { id: "conversation", label: "回到对话", key: "c", group: "区域" },
-  { id: "right", label: "切换工具面板", key: "r", group: "区域" },
-  { id: "files", label: "切换文件", key: "e", group: "区域" },
-  { id: "browser", label: "切换浏览器", key: "b", group: "区域" },
-  { id: "terminal", label: "切换终端", key: "t", group: "区域" },
-  { id: "enter", label: "进入当前内容", key: "i", group: "操作" },
-  { id: "searchSessions", label: "搜索会话", key: "f", group: "操作" },
-  { id: "newSession", label: "新建会话", key: "n c", group: "操作" },
-  { id: "newBrowser", label: "新建浏览器", key: "n b", group: "操作" },
-  { id: "newTerminal", label: "新建终端", key: "n t", group: "操作" },
-  { id: "closeTab", label: "关闭当前标签 / 页面", key: "w", group: "操作" },
-  { id: "fullscreen", label: "放大 / 恢复面板", key: "R", group: "操作" },
-  { id: "previous", label: "上一个会话", key: "g b", group: "跳转" },
-  { id: "nextTab", label: "下一个工具标签", key: "Tab", group: "跳转" },
-  { id: "previousTab", label: "上一个工具标签", key: "Shift+Tab", group: "跳转" },
-  { id: "plugins", label: "打开插件", key: "g e", group: "跳转" },
-  { id: "schedules", label: "打开定时任务", key: "g a", group: "跳转" },
-  { id: "settings", label: "打开 DSH 设置", key: "g s", group: "跳转" }
+  { id: "sidebar", key: "s", group: "areas" },
+  { id: "conversation", key: "c", group: "areas" },
+  { id: "right", key: "r", group: "areas" },
+  { id: "files", key: "e", group: "areas" },
+  { id: "browser", key: "b", group: "areas" },
+  { id: "terminal", key: "t", group: "areas" },
+  { id: "enter", key: "i", group: "actions" },
+  { id: "searchSessions", key: "f", group: "actions" },
+  { id: "newSession", key: "n c", group: "actions" },
+  { id: "newBrowser", key: "n b", group: "actions" },
+  { id: "newTerminal", key: "n t", group: "actions" },
+  { id: "closeTab", key: "w", group: "actions" },
+  { id: "fullscreen", key: "R", group: "actions" },
+  { id: "previous", key: "g b", group: "go" },
+  { id: "nextTab", key: "Tab", group: "go" },
+  { id: "previousTab", key: "Shift+Tab", group: "go" },
+  { id: "plugins", key: "g e", group: "go" },
+  { id: "schedules", key: "g a", group: "go" },
+  { id: "settings", key: "g s", group: "go" }
 ];
 export function defaultConfig() {
   return { version: 6, autoNavigate: true, bindings: Object.fromEntries(COMMANDS.map(c => [c.id, c.key])) };
@@ -36,9 +46,9 @@ export function normalizeSequence(value) {
       return lower === "space" ? "Space" : lower === "tab" ? "Tab" : lower === "shift+tab" ? "Shift+Tab" : k;
     }).join(" ");
 }
-export function validateConfig(value) {
-  if (!value || ![1, 2, 3, 4, 5, 6].includes(value.version) || typeof value.autoNavigate !== "boolean" || !value.bindings || typeof value.bindings !== "object" || Array.isArray(value.bindings)) return { error: "设置格式不受支持，已保留原始数据。" };
-  if (value.version === 1) return migrateLegacyConfig(value);
+export function validateConfig(value, copy = zh.ui) {
+  if (!value || ![1, 2, 3, 4, 5, 6].includes(value.version) || typeof value.autoNavigate !== "boolean" || !value.bindings || typeof value.bindings !== "object" || Array.isArray(value.bindings)) return { error: copy.invalidConfig };
+  if (value.version === 1) return migrateLegacyConfig(value, copy);
   const config = defaultConfig(), used = new Map(), notes = [], missing = [];
   config.autoNavigate = value.autoNavigate;
   const reserved = value.version < 5 ? ["g", "?"] : ["g", "n", "?"];
@@ -51,20 +61,21 @@ export function validateConfig(value) {
       || (value.version < 4 && ["plugins", "schedules"].includes(command.id))
       || (value.version < 6 && command.id === "searchSessions"));
     if (canBackfill) { missing.push(command); continue; }
-    if (typeof binding !== "string") return { error: `${command.label}缺少键位。` };
+    if (typeof binding !== "string") return { error: formatMessage(copy.missingBinding, { label: copy.commands[command.id] }) };
     const key = normalizeSequence(binding);
-    if (reserved.includes(key)) return { error: "g、n 和 ? 保留给快捷提示菜单。" };
-    if (key && !supported.test(key)) return { error: `${command.label}：请使用单个字母、数字、Tab、Shift+Tab，或 g / n 加一个键。Space 已不再用作前缀。` };
-    if (key && used.has(key)) return { error: `${key} 同时分配给了「${used.get(key)}」和「${command.label}」。` };
-    if (key) used.set(key, command.label);
+    if (reserved.includes(key)) return { error: copy.reserved };
+    if (key && !supported.test(key)) return { error: formatMessage(copy.invalidBinding, { label: copy.commands[command.id] }) };
+    if (key && used.has(key)) return { error: formatMessage(copy.duplicateBinding, { key, other: used.get(key), label: copy.commands[command.id] }) };
+    if (key) used.set(key, copy.commands[command.id]);
     config.bindings[command.id] = key;
   }
-  const moveDefault = (id, from, to, label) => {
+  const moveDefault = (id, from, to) => {
+    const label = copy.commands[id];
     if (config.bindings[id] !== from) return;
     used.delete(from);
     if (used.has(to)) {
       config.bindings[id] = "";
-      notes.push(`${to} 已有自定义用途，「${label}」暂未绑定`);
+      notes.push(formatMessage(copy.keyTaken, { key: to, label }));
     } else {
       config.bindings[id] = to;
       used.set(to, label);
@@ -73,41 +84,41 @@ export function validateConfig(value) {
   // Only old defaults move. A v5 user can still deliberately assign [ / ] / B / T / g p,
   // and custom bindings or explicit unbinding always survive an upgrade.
   if (value.version === 2) {
-    moveDefault("nextTab", "g t", "]", "下一个工具标签");
-    moveDefault("previousTab", "g T", "[", "上一个工具标签");
+    moveDefault("nextTab", "g t", "]");
+    moveDefault("previousTab", "g T", "[");
   }
   if (value.version < 4) {
-    moveDefault("previous", "g a", "g b", "上一个会话");
+    moveDefault("previous", "g a", "g b");
   }
   if (value.version < 5) {
     for (const c of COMMANDS) {
       if (c.id !== "newSession" && config.bindings[c.id] === "n") {
         used.delete("n");
         config.bindings[c.id] = "";
-        notes.push(`「${c.label}」原 n 已改为新建前缀，可重新设置`);
+        notes.push(formatMessage(copy.newPrefix, { label: copy.commands[c.id] }));
       }
     }
-    moveDefault("newSession", "n", "n c", "新建会话");
-    moveDefault("newBrowser", "B", "n b", "新建浏览器");
-    moveDefault("newTerminal", "T", "n t", "新建终端");
-    moveDefault("nextTab", "]", "Tab", "下一个工具标签");
-    moveDefault("previousTab", "[", "Shift+Tab", "上一个工具标签");
-    moveDefault("plugins", "g p", "g e", "打开插件");
+    moveDefault("newSession", "n", "n c");
+    moveDefault("newBrowser", "B", "n b");
+    moveDefault("newTerminal", "T", "n t");
+    moveDefault("nextTab", "]", "Tab");
+    moveDefault("previousTab", "[", "Shift+Tab");
+    moveDefault("plugins", "g p", "g e");
   }
   for (const command of missing) {
     if (used.has(command.key)) {
       config.bindings[command.id] = "";
-      notes.push(`${command.key} 已有自定义用途，「${command.label}」暂未绑定`);
+      notes.push(formatMessage(copy.keyTaken, { key: command.key, label: copy.commands[command.id] }));
     } else {
       config.bindings[command.id] = command.key;
-      used.set(command.key, command.label);
+      used.set(command.key, copy.commands[command.id]);
     }
   }
-  return { config, ...(notes.length ? { notice: notes.join("；") } : {}) };
+  return { config, ...(notes.length ? { notice: notes.join(" ") } : {}) };
 }
-function migrateLegacyConfig(value) {
+function migrateLegacyConfig(value, copy) {
   const legacy = COMMANDS.filter(c => !["newBrowser", "newTerminal", "closeTab", "plugins", "schedules", "searchSessions"].includes(c.id)).concat([
-    { id: "autoNav", label: "切换自动导航" }, { id: "help", label: "快捷键总览" }
+    { id: "autoNav" }, { id: "help" }
   ]);
   const bindings = {}, used = new Set(), notes = [];
   // Validate the old schema before migrating. Never replace corrupt preferences
@@ -120,30 +131,30 @@ function migrateLegacyConfig(value) {
       // Keep explicit v1 custom g b intact; untouched v1 default was g a.
       key = "g b";
     }
-    if (typeof key !== "string") return { error: `${command.label}缺少键位。` };
+    if (typeof key !== "string") return { error: formatMessage(copy.missingBinding, { label: copy.commands[command.id] }) };
     key = normalizeSequence(key);
-    if (key && (!/^(?:[a-zA-Z0-9]|(?:g|Space) [a-zA-Z0-9?])$/.test(key) || ["g", "?"].includes(key))) return { error: `${command.label}的旧键位无效，已保留原始数据。` };
-    if (key && used.has(key)) return { error: `${key} 同时分配给了多个动作，已保留原始数据。` };
+    if (key && (!/^(?:[a-zA-Z0-9]|(?:g|Space) [a-zA-Z0-9?])$/.test(key) || ["g", "?"].includes(key))) return { error: formatMessage(copy.legacyInvalid, { label: copy.commands[command.id] }) };
+    if (key && used.has(key)) return { error: formatMessage(copy.legacyDuplicate, { key }) };
     if (key) used.add(key);
     if (["autoNav", "help"].includes(command.id)) continue;
     bindings[command.id] = key.startsWith("Space ") ? "" : key;
-    if (key.startsWith("Space ") && !(command.id === "settings" && key === "Space s")) notes.push(`「${command.label}」原 Space 组合已取消，可重新设置`);
+    if (key.startsWith("Space ") && !(command.id === "settings" && key === "Space s")) notes.push(formatMessage(copy.legacySpace, { label: copy.commands[command.id] }));
   }
   // Existing custom keys win over newly introduced defaults, including g s.
   const addDefault = (id, key) => {
     const occupied = Object.values(bindings).includes(key);
     bindings[id] = occupied ? "" : key;
-    if (occupied) notes.push(`${key} 已有自定义用途，「${COMMANDS.find(c => c.id === id).label}」暂未绑定`);
+    if (occupied) notes.push(formatMessage(copy.keyTaken, { key, label: copy.commands[id] }));
   };
   if (normalizeSequence(value.bindings.settings) === "Space s") addDefault("settings", "g s");
   addDefault("newBrowser", "B"); addDefault("newTerminal", "T"); addDefault("closeTab", "w");
-  const result = validateConfig({ version: 2, autoNavigate: value.autoNavigate, bindings });
-  return result.error ? result : { ...result, notice: [...notes, result.notice].filter(Boolean).join("；") };
+  const result = validateConfig({ version: 2, autoNavigate: value.autoNavigate, bindings }, copy);
+  return result.error ? result : { ...result, notice: [...notes, result.notice].filter(Boolean).join(" ") };
 }
-export function readConfig(raw) {
+export function readConfig(raw, copy = zh.ui) {
   if (raw === null) return { config: defaultConfig() };
-  try { return validateConfig(JSON.parse(raw)); }
-  catch { return { error: "快捷键设置无法读取，已保留原始数据。" }; }
+  try { return validateConfig(JSON.parse(raw), copy); }
+  catch { return { error: copy.invalidData }; }
 }
 export function tokenFromGesture(g) {
   if (g.code === "Escape") return "Escape";
@@ -184,11 +195,11 @@ export function normalizeHttpUrl(value) {
     return "";
   }
 }
-export function formatCopiedUrlToast(url) {
+export function formatCopiedUrlToast(url, copy = zh.ui) {
   try {
     const host = new URL(url).host;
-    return host ? `已复制网址 · ${host}` : "已复制当前网址";
+    return host ? formatMessage(copy.copiedHost, { host }) : copy.copiedUrl;
   } catch {
-    return "已复制当前网址";
+    return copy.copiedUrl;
   }
 }
