@@ -490,6 +490,13 @@ window.__ModuleLoader__.load({
       const openSessionSearch = () => {
         cancelPending(); clearPrefixTimers();
         if (searchRequest) { searchDialog?.querySelector("input")?.focus(); return; }
+        // A mounted Switcher consumes the request synchronously. Otherwise
+        // use the workspace's own search, retaining our dialog on old hosts.
+        const request = new Event("dsh-switcher:search", { cancelable: true });
+        if (!window.dispatchEvent(request)) return;
+        const native = document.querySelector('button[class*="_searchButton"] + input[class*="_searchInput"][maxlength="500"]')?.previousElementSibling
+          || document.querySelector('button[class*="_searchButton"][aria-keyshortcuts][aria-label]:not([aria-expanded])');
+        if (native && !native.disabled && visible(native)) { native.click(); return; }
         searchRequest = { id: ++serial, origin: document.activeElement, area, target, session: mounted(), panel: activePanel() };
         publish();
       };

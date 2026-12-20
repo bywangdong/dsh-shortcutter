@@ -92,6 +92,27 @@ export async function pluginChecks(createPage) {
       assert.match(await page.locator('.sc-notice').textContent(), /上一个会话/);
     });
   }
+  await check('f prefers an active Switcher and otherwise invokes the workspace search control', async page => {
+    await ready(page);
+    await page.evaluate(() => {
+      const button = document.createElement('button');
+      button.className = 'fixture_searchButton'; button.textContent = 'Search sessions';
+      const input = document.createElement('input');
+      input.className = 'fixture_searchInput'; input.maxLength = 500;
+      button.onclick = () => input.focus();
+      document.getElementById('sidebar').append(button, input);
+      window.addEventListener('dsh-switcher:search', event => {
+        event.preventDefault(); window.swRequested = true;
+      }, { once: true });
+    });
+    await key(page, 'KeyF');
+    assert.equal(await page.evaluate(() => window.swRequested), true);
+    assert.equal(await page.locator('.sc-session-search').count(), 0);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'sc-navigation-anchor');
+    await key(page, 'KeyF');
+    assert.equal(await page.evaluate(() => document.activeElement.className), 'fixture_searchInput');
+    assert.equal(await page.locator('.sc-session-search').count(), 0);
+  });
   await check('f searches real session metadata without switching until Enter, then returns to Shortcut Mode', async page => {
     await ready(page);
     await key(page, 'KeyF'); await page.getByRole('combobox').waitFor();
