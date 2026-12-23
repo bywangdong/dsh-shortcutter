@@ -1463,6 +1463,50 @@ export async function pluginChecks(createPage) {
     assert.equal(await page.evaluate(() => window.fixture.navigate({ target: document.activeElement }, 'shortcutter.copyUrl')), 'handled');
     assert.deepEqual(await page.evaluate(() => window.asyncCopied), [filePath, 'https://example.org/guide']);
   }, { initialTabs: fileTabs, filePaths: { [fileAddress]: filePath } });
+  await check('Shift+Cmd+C copies the focused file or directory from the file browser when split with a browser', async page => {
+    await ready(page);
+    await captureClipboard(page);
+    await page.evaluate(() => {
+      document.getElementById('files-view').outerHTML = `
+        <div data-files-page>
+          <div><span data-files-path title="/workspace/project">/workspace/project</span></div>
+          <div data-files-content>
+            <div data-files-navigator="p1" data-files-root="/workspace/project">
+              <input id="files-search" data-files-search>
+              <ul data-files-body>
+                <li data-files-entry="directory" data-files-path="/workspace/project/src">
+                  <button id="dir-row" type="button" aria-current="true">src</button>
+                </li>
+                <li data-files-entry="file" data-files-path="/workspace/project/src/app.js">
+                  <button id="file-row" type="button">app.js</button>
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>`;
+      const split = document.createElement('div');
+      split.dataset.dockkitPane = 'p2';
+      split.innerHTML = '<div data-dockkit-content="b1"><form><input id="split-browser-address" value="https://unsubmitted.invalid/"></form><webview data-sidebar-browser-frame></webview></div>';
+      split.querySelector('webview').getURL = () => 'https://example.org/split';
+      document.querySelector('[data-sidebar-right-session]').append(split);
+    });
+    await page.locator('#file-row').focus();
+    assert.equal(await page.evaluate(() => window.fixture.navigate({ target: document.activeElement }, 'shortcutter.copyUrl')), 'handled');
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), ['/workspace/project/src/app.js']);
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '已复制文件路径');
+
+    await page.locator('#files-search').focus();
+    assert.equal(await page.evaluate(() => window.fixture.navigate({ target: document.activeElement }, 'shortcutter.copyUrl')), 'handled');
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), ['/workspace/project/src/app.js', '/workspace/project/src']);
+
+    await page.locator('#split-browser-address').focus();
+    assert.equal(await page.evaluate(() => window.fixture.navigate({ target: document.activeElement }, 'shortcutter.copyUrl')), 'handled');
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), ['/workspace/project/src/app.js', '/workspace/project/src', 'https://example.org/split']);
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '已复制网址 · example.org');
+  }, { initialTabs: [{ sessionId: 's1', tabId: 'f1', kind: 'files' }, { sessionId: 's1', tabId: 'b1', kind: 'browser' }], activeTabId: 'f1' });
   await check('Shift+Cmd+C uses the complete preview header and leaves the clipboard alone for unresolved or hidden files', async page => {
     await ready(page);
     await captureClipboard(page);

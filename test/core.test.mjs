@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { COMMANDS, messages, COPY_URL_ID, defaultConfig, validateConfig, readConfig, resolveSequence, tokenFromGesture, cycleIndex, normalizeSequence, normalizeHttpUrl, formatCopiedUrlToast } from '../src/core.js';
+import { COMMANDS, messages, COPY_URL_ID, defaultConfig, validateConfig, readConfig, resolveSequence, tokenFromGesture, cycleIndex, normalizeSequence, normalizeHttpUrl, isAbsoluteFilePath, resolveEntryPath, formatCopiedUrlToast } from '../src/core.js';
 const v5Config=()=>{
   const c=defaultConfig();c.version=5;delete c.bindings.searchSessions;
   return c;
@@ -360,4 +360,17 @@ test('English validation, migration, and notices keep the same shortcuts and sav
   assert.deepEqual(loaded.config, validateConfig(old).config);
   assert.match(loaded.notice, /Find session.*unbound/);
   assert.equal(formatCopiedUrlToast('https://example.org/path', en), 'URL copied · example.org');
+});
+
+test('file path helpers validate absolute paths and resolve file tree entries against root', () => {
+  assert.equal(isAbsoluteFilePath('/workspace/src/client.js'), true);
+  assert.equal(isAbsoluteFilePath('C:\\workspace\\README.md'), true);
+  assert.equal(isAbsoluteFilePath('\\\\server\\share\\file.txt'), true);
+  assert.equal(isAbsoluteFilePath('src/client.js'), false);
+  assert.equal(isAbsoluteFilePath(''), false);
+  assert.equal(resolveEntryPath('/workspace/src/client.js', '/workspace'), '/workspace/src/client.js');
+  assert.equal(resolveEntryPath('src/client.js', '/workspace/'), '/workspace/src/client.js');
+  assert.equal(resolveEntryPath('src\\client.js', 'C:\\workspace\\'), 'C:\\workspace\\src\\client.js');
+  assert.equal(resolveEntryPath('src/client.js', 'relative/root'), '');
+  assert.equal(resolveEntryPath('', '/workspace'), '');
 });

@@ -297,6 +297,7 @@ window.__ModuleLoader__.load({
         }
         return [...byTab.values()];
       };
+      const hasFilesExplorer = container => !!container.querySelector("[data-files-page], [data-files-navigator], [data-files-state], [data-files-entry][data-files-path], [data-files-path][title], [data-files-root]");
       const resolveAddressTab = input => {
         const sessionId = mounted();
         if (!sessionId || activePanel()) return;
@@ -305,22 +306,59 @@ window.__ModuleLoader__.load({
         const focused = ctx.sidebarRight.focusedTarget(origin);
         const focusedId = focused?.sessionId === sessionId ? focused.tabId : undefined;
         const activeId = ctx.sidebarRight.active()?.id;
-        const current = open.find(tab => tab.tabId === (focusedId ?? activeId));
+        const rememberedRightId = !focusedId && !["conversation", "sidebar", "settings"].includes(area) && target?.sessionId === sessionId
+          ? target.tabId
+          : undefined;
+        const preferredId = focusedId ?? rememberedRightId ?? activeId;
+        const current = open.find(tab => tab.tabId === preferredId);
         if (current?.contentId?.startsWith("dsh-resource://file/")) {
-          return visibleTabBodies(sessionId, [current])[0];
+          const visibleFile = visibleTabBodies(sessionId, [current])[0];
+          if (visibleFile) return { ...visibleFile, addressKind: "file", origin };
+        }
+        if (current?.kind === "files") {
+          const visibleFiles = visibleTabBodies(sessionId, [current])[0];
+          if (visibleFiles && hasFilesExplorer(visibleFiles.el)) {
+            return { ...visibleFiles, addressKind: "files", origin };
+          }
+          if (focusedId === current.tabId) return;
         }
         const browsers = visibleTabBodies(sessionId, open.filter(tab => tab.kind === "browser"));
-        const rememberedId = area === "browser" && target?.sessionId === sessionId ? target.tabId : undefined;
-        return browsers.find(tab => tab.tabId === focusedId)
-          ?? browsers.find(tab => tab.tabId === rememberedId)
+        const rememberedBrowserId = area === "browser" && target?.sessionId === sessionId ? target.tabId : undefined;
+        const browser = browsers.find(tab => tab.tabId === preferredId)
+          ?? browsers.find(tab => tab.tabId === rememberedBrowserId)
           ?? toolHistory.find(sessionId, "browser", browsers, activeId);
+        return browser && { ...browser, addressKind: "browser", origin };
       };
-      const readFilePath = tab => {
+      const readEntryPath = (container, origin) => {
+        const entry = origin instanceof Element && container.contains(origin)
+          ? origin.closest("[data-files-entry][data-files-path]")
+          : null;
+        const marked = entry
+          || container.querySelector('[data-files-entry][data-files-path][aria-current="true"], [data-files-entry][data-files-path] [aria-current="true"]')
+            ?.closest("[data-files-entry][data-files-path]");
+        if (!marked) return "";
+        const rawPath = marked.getAttribute("data-files-path");
+        const rootPath = marked.closest("[data-files-root]")?.getAttribute("data-files-root") || "";
+        return resolveEntryPath(rawPath, rootPath);
+      };
+      const readFilesTabPath = (tab, origin) => {
+        const entryPath = readEntryPath(tab.el, origin);
+        if (entryPath) return entryPath;
+        const headerPath = tab.el.querySelector("[data-files-page] [data-files-path]")?.getAttribute("title")
+          || tab.el.querySelector("[data-files-root]")?.getAttribute("data-files-root")
+          || "";
+        return isAbsoluteFilePath(headerPath) ? headerPath : "";
+      };
+      const readFilePath = (tab, origin) => {
+        if (origin instanceof Element && tab.el.contains(origin) && origin.closest("[data-files-entry][data-files-path]")) {
+          const entryPath = readEntryPath(tab.el, origin);
+          if (entryPath) return entryPath;
+        }
         const metadata = ctx.resources.source(tab.contentId).getSnapshot().value;
         if (metadata?.absolutePath) return metadata.absolutePath;
         // During loading the built-in preview may already display an absolute path.
         const path = tab.el.querySelector("[data-textpreview-path]")?.title;
-        return /^(?:\/|[A-Za-z]:[\\/]|\\\\)/u.test(path ?? "") ? path : "";
+        return isAbsoluteFilePath(path) ? path : "";
       };
       const readBrowserUrl = container => {
         const webview = container.querySelector("webview[data-sidebar-browser-frame]");
@@ -364,8 +402,12 @@ window.__ModuleLoader__.load({
       const copyCurrentAddress = async input => {
         const tab = resolveAddressTab(input);
         if (!tab) { tell(copy.noDocument, true, "warn"); return; }
-        const isFile = tab.contentId?.startsWith("dsh-resource://file/");
-        const address = isFile ? readFilePath(tab) : readBrowserUrl(tab.el);
+        const isFile = tab.addressKind !== "browser";
+        const address = tab.addressKind === "files"
+          ? readFilesTabPath(tab, tab.origin)
+          : isFile
+            ? readFilePath(tab, tab.origin)
+            : readBrowserUrl(tab.el);
         if (!address) { tell(isFile ? copy.noPath : copy.noUrl, true, "warn"); return; }
         const ok = await writeClipboard(address);
         if (!alive) return;

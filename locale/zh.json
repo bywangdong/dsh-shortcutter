@@ -156,7 +156,7 @@
     "saveBinding": "保存组合",
     "cancel": "取消",
     "copyTitle": "复制网址或文件路径",
-    "copyDescription": "网页标签复制网址，文件预览复制完整路径。在对话中输入时也可使用，可在 DSH 快捷键设置中修改。",
+    "copyDescription": "网页标签复制网址，文件浏览器与文件预览复制完整路径。在对话中输入时也可使用，可在 DSH 快捷键设置中修改。",
     "activation": "触发方式",
     "autoNavigate": "默认开启快捷模式（点击输入框打字时自动退出，失焦后恢复）",
     "shortcuts": "快捷按键",

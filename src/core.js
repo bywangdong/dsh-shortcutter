@@ -195,6 +195,18 @@ export function normalizeHttpUrl(value) {
     return "";
   }
 }
+export function isAbsoluteFilePath(value) {
+  return typeof value === "string" && /^(?:\/|[A-Za-z]:[\\/]|\\\\)/u.test(value);
+}
+export function resolveEntryPath(rawPath, rootPath = "") {
+  if (typeof rawPath !== "string" || !rawPath) return "";
+  if (isAbsoluteFilePath(rawPath)) return rawPath;
+  if (!isAbsoluteFilePath(rootPath)) return "";
+  const separator = rootPath.includes("\\") && !rootPath.includes("/") ? "\\" : "/";
+  const base = rootPath.replace(/[/\\]+$/, "");
+  const relative = rawPath.replace(/^[/\\]+/, "");
+  return relative ? `${base}${separator}${relative}` : base;
+}
 export function formatCopiedUrlToast(url, copy = zh.ui) {
   try {
     const host = new URL(url).host;
