@@ -21,6 +21,7 @@ window.__ModuleLoader__.load({
     const PREFIX_TIMEOUT_MS = 4000;
     const NOTICE_MS = 4200;
     const TOAST_MS = 1600;
+    const TOAST_EXIT_MS = 200;
     const DEFAULT_RETURN_BINDING = { code: "Escape", modifiers: ["alt"] };
     const DEFAULT_COPY_URL_BINDING = { code: "KeyC", modifiers: ["primary", "shift"] };
     const RETURN_PRESETS = [
@@ -42,7 +43,7 @@ window.__ModuleLoader__.load({
       let entryHint = false, hintDelayTimer, hintTimer, hintDeadline = 0, hintRemaining = 0, hoverPoint;
       let prefixShown = false, prefixToken = 0, prefixShowTimer, prefixExpireTimer;
       let firstNavigation = true, seenSession = false, inputReset = 0, resetTimer;
-      let notice = "", noticeCompact = false, noticeTimer, returnElement;
+      let notice = "", noticeCompact = false, noticeTone = "", noticeSeq = 0, noticeLeaving = false, noticeTimer, noticeExitTimer, returnElement;
       let searchRequest, searchDialog, sessionStatus, sessionHistory = [];
       let raw = null, storageError = "", config = defaultConfig(), stopRecording = () => {};
       const listeners = new Set();
@@ -59,7 +60,7 @@ window.__ModuleLoader__.load({
         const active = ctx.sidebarRight.active();
         // Targets are fresh host objects: compare their occurrence and navigation
         // identity, not the wrapper. A pending view commit can explicitly wake us.
-        const next = [navigating, hints, entryHint, prefix, prefixShown, area, activePanel(), navigationScope, pending, notice, noticeCompact,
+        const next = [navigating, hints, entryHint, prefix, prefixShown, area, activePanel(), navigationScope, pending, notice, noticeCompact, noticeTone, noticeSeq, noticeLeaving,
           config, raw, storageError, searchRequest, mounted(), active?.id, active?.kind, active?.contentId,
           ctx.sidebarRight.isExpanded(), target?.sessionId, target?.paneId, target?.host,
           target?.tabId, target?.occurrence, target?.navigationRevision];
@@ -137,9 +138,33 @@ window.__ModuleLoader__.load({
       const copyUrlRow = () => ctx.shortcuts.catalog.getSnapshot().find(row => row.id === COPY_URL_ID);
       const returnUsable = row => !!row?.binding && !row.issue && !row.conflicts?.length;
       const returnLabel = () => { const row = returnRow(); return returnUsable(row) ? row.keys.join(" ") : copy.unbound; };
-      const tell = (text, compact = false) => {
-        notice = text; noticeCompact = compact; clearTimeout(noticeTimer); publish();
-        noticeTimer = setTimeout(() => { notice = ""; noticeCompact = false; publish(); }, compact ? TOAST_MS : NOTICE_MS);
+      const clearNotice = () => {
+        clearTimeout(noticeTimer); clearTimeout(noticeExitTimer);
+        noticeTimer = noticeExitTimer = undefined;
+        notice = ""; noticeCompact = false; noticeTone = ""; noticeLeaving = false;
+      };
+      const tell = (text, compact = false, tone = "") => {
+        clearTimeout(noticeTimer); clearTimeout(noticeExitTimer);
+        noticeSeq++;
+        notice = text; noticeCompact = compact; noticeTone = tone; noticeLeaving = false;
+        publish();
+        if (compact) {
+          noticeTimer = setTimeout(() => {
+            noticeTimer = undefined;
+            if (!alive || !notice) return;
+            noticeLeaving = true; publish();
+            noticeExitTimer = setTimeout(() => {
+              noticeExitTimer = undefined;
+              if (!alive) return;
+              clearNotice(); publish();
+            }, TOAST_EXIT_MS);
+          }, TOAST_MS - TOAST_EXIT_MS);
+        } else {
+          noticeTimer = setTimeout(() => {
+            noticeTimer = undefined;
+            clearNotice(); publish();
+          }, NOTICE_MS);
+        }
       };
       const cancelPending = () => {
         clearTimeout(pendingTimer);
@@ -338,14 +363,14 @@ window.__ModuleLoader__.load({
       };
       const copyCurrentAddress = async input => {
         const tab = resolveAddressTab(input);
-        if (!tab) { tell(copy.noDocument, true); return; }
+        if (!tab) { tell(copy.noDocument, true, "warn"); return; }
         const isFile = tab.contentId?.startsWith("dsh-resource://file/");
         const address = isFile ? readFilePath(tab) : readBrowserUrl(tab.el);
-        if (!address) { tell(isFile ? copy.noPath : copy.noUrl, true); return; }
+        if (!address) { tell(isFile ? copy.noPath : copy.noUrl, true, "warn"); return; }
         const ok = await writeClipboard(address);
         if (!alive) return;
-        if (ok) tell(isFile ? copy.copiedFile : formatCopiedUrlToast(address, copy), true);
-        else tell(copy.copyFailed);
+        if (ok) tell(isFile ? copy.copiedFile : formatCopiedUrlToast(address, copy), true, "success");
+        else tell(copy.copyFailed, true, "warn");
       };
       const saveConfig = (candidate, expected) => {
         const result = validateConfig(candidate, copy);
@@ -652,6 +677,15 @@ window.__ModuleLoader__.load({
           tell(text);
         }
       };
+      const toastIcon = tone => tone === "success"
+        ? h("span", { className: "sc-notice-badge", "aria-hidden": true },
+            h("svg", { className: "sc-notice-svg", viewBox: "0 0 16 16", fill: "none" },
+              h("path", { className: "sc-notice-check", d: "M4.2 8.3l2.5 2.5 5.1-5.4" })))
+        : tone === "warn"
+          ? h("span", { className: "sc-notice-badge", "aria-hidden": true },
+              h("svg", { className: "sc-notice-svg", viewBox: "0 0 16 16", fill: "none" },
+                h("path", { className: "sc-notice-mark", d: "M8 4.6v4.1M8 11.3v.2" })))
+          : null;
       const formatKeyCap = key => key === "Space" ? "space" : key === "Shift+Tab" ? "⇧ Tab" : key;
       const keyCaps = sequence => sequence ? sequence.split(" ").map((key, i) => h("kbd", { key: i }, formatKeyCap(key))) : h("span", { className: "sc-muted" }, copy.unbound);
       const surfaceArea = () => navigationScope ? "settings" : area === "conversation" && activePanel() ? activePanel() : area;
@@ -1161,7 +1195,14 @@ window.__ModuleLoader__.load({
               gTabCount > 0 && h("button", { type: "button", className: "sc-key-row", key: "tab-digits", "data-sc-command": "tab:0", onPointerDown: keepFocus, onClick: () => run("tab:0") }, h("span", { className: "sc-keys" }, keyCaps(gTabCount > 1 ? `1-${gTabCount}` : "1")), h("span", null, copy.jumpTool))),
             !prefix && h("div", { className: "sc-prefix-row" }, [ ["n", copy.new], ["g", copy.groups.go] ].map(([key, label]) => h("button", { type: "button", key, onPointerDown: keepFocus, onClick: () => { clearHint(); enterPrefix(key, true); hints = false; focusScopeAnchor(navigationScope).focus({ preventScroll: true }); publish(); } }, h("span", { className: "sc-keys" }, keyCaps(key)), label, h("span", { className: "sc-chevron", "aria-hidden": true }, "›")))),
             h("footer", { className: "sc-panel-footer" }, h("span", null, prefix === "n" ? copy.newHint : prefix ? copy.prefixHint : navigationScope ? copy.settingsHint : area === "sidebar" ? copy.sideHint : area === "conversation" ? (activePanel() ? copy.pageHint : copy.chatHint) : formatMessage(copy.returnHint, { shortcut: returnLabel() })), h("span", null, "esc ", prefix ? copy.goBack : copy.hide))),
-          notice && h("div", { role: "status", className: "sc-notice", "data-sc-compact": noticeCompact ? "" : undefined }, notice));
+          notice && h("div", {
+            key: noticeCompact ? `toast-${noticeSeq}` : "notice",
+            role: "status",
+            className: "sc-notice",
+            "data-sc-compact": noticeCompact ? "" : undefined,
+            "data-sc-tone": noticeCompact && noticeTone ? noticeTone : undefined,
+            "data-sc-leaving": noticeCompact && noticeLeaving ? "" : undefined
+          }, noticeCompact && toastIcon(noticeTone), h("span", { className: "sc-notice-text" }, notice)));
         return h("div", { className: "sc-root", ref: el => { root = el; }, "data-sc-navigation": navigating ? "true" : "false", "data-sc-area": surfaceArea(), "data-sc-prefix": prefix },
           h("div", { id: "sc-navigation-anchor", ref: el => { anchor = el; }, className: "sc-anchor", tabIndex: -1, role: "group", "aria-label": formatMessage(copy.anchorHint, { enter: config.bindings.enter || copy.click }) }),
           // shell.overlay is below fullscreen tools (20 vs 40). Keep our anchor
@@ -1180,8 +1221,7 @@ window.__ModuleLoader__.load({
           const next = currentCopy();
           if (copy === next) return;
           copy = next;
-          notice = "";
-          clearTimeout(noticeTimer);
+          clearNotice();
           if (storageError) {
             const loaded = readConfig(raw, copy);
             storageError = loaded.error || loaded.notice || "";
@@ -1520,7 +1560,7 @@ window.__ModuleLoader__.load({
           document.body.removeEventListener("keydown", bodyEscape);
           document.removeEventListener("keydown", modalEscape, true); document.removeEventListener("pointerdown", pointer, true);
           window.removeEventListener("focus", activate); window.removeEventListener("blur", blur); window.removeEventListener("storage", storage);
-          clearTimeout(pendingTimer); clearTimeout(noticeTimer); clearTimeout(resetTimer); clearHint(); clearPrefixTimers(); pending = undefined; listeners.clear();
+          clearTimeout(pendingTimer); clearNotice(); clearTimeout(resetTimer); clearHint(); clearPrefixTimers(); pending = undefined; listeners.clear();
           if (own(document.activeElement) && visible(returnElement)) returnElement.focus({ preventScroll: true });
         };
       }, "shortcutter.lifecycle");

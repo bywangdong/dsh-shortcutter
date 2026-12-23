@@ -1367,9 +1367,24 @@ export async function pluginChecks(createPage) {
     assert.equal(await page.evaluate(() => window.outerFocusCalls), 0);
     assert.equal(await page.evaluate(() => document.activeElement === window.testWebview), true);
     assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '已复制网址 · github.com');
-    const aboveFullscreen = await page.locator('.sc-notice[data-sc-compact]').evaluate(el => getComputedStyle(el).zIndex);
-    assert.equal(aboveFullscreen, '100');
-    await advance(page, 1650);
+    const toastMeta = await page.locator('.sc-notice[data-sc-compact]').evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return {
+        zIndex: getComputedStyle(el).zIndex,
+        tone: el.getAttribute('data-sc-tone'),
+        leaving: el.hasAttribute('data-sc-leaving'),
+        top: rect.top,
+        centerDelta: Math.abs((rect.left + rect.right) / 2 - window.innerWidth / 2)
+      };
+    });
+    assert.equal(toastMeta.zIndex, '100');
+    assert.equal(toastMeta.tone, 'success');
+    assert.equal(toastMeta.leaving, false);
+    assert.ok(toastMeta.top >= 12 && toastMeta.top <= 30, `expected top-center placement, got top=${toastMeta.top}`);
+    assert.ok(toastMeta.centerDelta <= 2, `expected horizontally centered toast, got delta=${toastMeta.centerDelta}`);
+    await advance(page, 1450);
+    assert.equal(await page.locator('.sc-notice[data-sc-compact][data-sc-leaving]').count(), 1);
+    await advance(page, 200);
     assert.equal(await page.locator('.sc-notice').count(), 0);
 
     await page.evaluate(() => { window.testWebview.getURL = () => 'about:blank#lease-123'; });
@@ -1377,6 +1392,7 @@ export async function pluginChecks(createPage) {
     await advance(page, 20);
     assert.deepEqual(await page.evaluate(() => window.copiedPayloads), ['https://github.com/bywangdong/dsh-shortcutter']);
     assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '当前浏览器还没有可复制的网址。');
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').getAttribute('data-sc-tone'), 'warn');
   });
   const captureClipboard = page => page.evaluate(() => {
     window.asyncCopied = [];
