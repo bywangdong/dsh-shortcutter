@@ -1436,6 +1436,158 @@ export async function pluginChecks(createPage) {
     { sessionId: 's1', tabId: 'image', kind: 'text', contentId: fileAddress },
     { sessionId: 's1', tabId: 'b1', kind: 'browser' }
   ];
+  const peekTabs = [...fileTabs,
+    { sessionId: 's1', tabId: 'tree', kind: 'files' },
+    { sessionId: 's1', tabId: 'web', kind: 'browser' },
+    { sessionId: 's1', tabId: 'term', kind: 'terminal' }
+  ];
+  const peekOptions = { initialTabs: peekTabs, activeTabId: 'b1', filePaths: { [fileAddress]: filePath } };
+  const preparePeek = async page => {
+    await ready(page);
+    await captureClipboard(page);
+    await page.evaluate(() => {
+      const panel = document.querySelector('[data-sidebar-right-session]');
+      const background = document.createElement('webview');
+      background.dataset.sidebarBrowserFrame = '';
+      background.getURL = () => 'https://background.invalid/';
+      document.querySelector('[data-dockkit-pane]').append(background);
+      // Splits retains the parent and the dismissed Peek, including their tab bodies.
+      window.showPeek = (id, html) => {
+        const previous = panel.querySelector('[data-sp-peek][aria-modal]');
+        if (previous) {
+          previous.removeAttribute('role');
+          previous.removeAttribute('aria-modal');
+          previous.setAttribute('data-sp-stowed', '');
+          previous.style.contentVisibility = 'hidden';
+        }
+        if (!id) return;
+        let pane = panel.querySelector(`[data-dockkit-content="${id}"]`);
+        if (!pane) {
+          pane = document.createElement('section');
+          pane.dataset.dockkitFloat = 'float-' + id;
+          pane.dataset.dockkitContent = id;
+          pane.dataset.spPeek = '';
+          pane.innerHTML = `<div data-sidebar-right-tab="${id}">${html}</div>`;
+          panel.append(pane);
+        }
+        pane.removeAttribute('data-sp-stowed');
+        pane.style.contentVisibility = '';
+        pane.setAttribute('role', 'dialog');
+        pane.setAttribute('aria-modal', 'true');
+        return pane;
+      };
+      window.copyPeek = (source = 'keyboard') => window.fixture.navigate({
+        target: document.activeElement, source, modal: 'other'
+      }, 'shortcutter.copyUrl');
+    });
+  };
+  await check('Shift+Cmd+C targets the front Peek through file tree, preview, back and dismissal', async page => {
+    await preparePeek(page);
+    const statuses = await page.evaluate(() => {
+      const tree = window.showPeek('tree', `<ul data-files-root="/workspace">
+        <li data-files-entry="directory" data-files-path="src"><button aria-current="true">src</button></li>
+        <li data-files-entry="file" data-files-path="src/app.js"><button id="peek-file">app.js</button></li>
+      </ul>`);
+      tree.querySelector('#peek-file').focus();
+      const results = [window.copyPeek()];
+      window.showPeek('image', '<span data-textpreview-path>…/preview.png</span>');
+      results.push(window.copyPeek());
+      window.showPeek('tree');
+      document.getElementById('address').focus();
+      results.push(window.copyPeek());
+      window.showPeek(null);
+      results.push(window.fixture.navigate({}, 'shortcutter.copyUrl'));
+      return results;
+    });
+    assert.deepEqual(statuses, Array(4).fill('handled'));
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), [
+      '/workspace/src/app.js', filePath, '/workspace/src', 'https://background.invalid/'
+    ]);
+  }, peekOptions);
+  await check('Shift+Cmd+C reads the native Peek webview only, preserving focus and ignoring drafts and stowed pages', async page => {
+    await preparePeek(page);
+    await page.evaluate(() => {
+      const pane = window.showPeek('web', '<input value="https://draft.invalid/"><webview tabindex="0" data-sidebar-browser-frame style="display:block;height:80px"></webview>');
+      const view = window.testWebview = pane.querySelector('webview');
+      view.getURL = () => 'https://peek.invalid/page';
+      view.focus();
+      Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false });
+    });
+    assert.equal(await page.evaluate(() => window.copyPeek()), 'blocked');
+    assert.equal(await page.evaluate(() => window.copyPeek('webview')), 'handled');
+    assert.equal(await page.evaluate(() => document.activeElement === window.testWebview), true);
+    await page.evaluate(() => { window.testWebview.getURL = () => 'about:blank'; });
+    assert.equal(await page.evaluate(() => window.copyPeek('webview')), 'handled');
+    await settle(page);
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '当前浏览器还没有可复制的网址。');
+    await page.evaluate(() => {
+      delete document.hasFocus;
+      window.testWebview.getURL = () => 'https://stowed.invalid/';
+      window.showPeek(null);
+    });
+    assert.equal(await page.evaluate(() => window.fixture.navigate({}, 'shortcutter.copyUrl')), 'handled');
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), ['https://peek.invalid/page', 'https://background.invalid/']);
+  }, peekOptions);
+  await check('Shift+Cmd+C returns to the previous split when DSH keeps the dismissed Peek active', async page => {
+    await preparePeek(page);
+    await page.evaluate(() => {
+      const panel = document.querySelector('[data-sidebar-right-session]');
+      const peek = window.showPeek('web', '<webview data-sidebar-browser-frame></webview>');
+      peek.querySelector('webview').getURL = () => 'https://peek.invalid/';
+      panel.insertAdjacentHTML('beforeend', `
+        <div data-dockkit-host="float" style="order:2">
+          <section data-dockkit-content="image" data-sp-pane="text">preview</section>
+        </div>
+        <div data-dockkit-host="float" style="order:1">
+          <section data-dockkit-content="tree" data-sp-pane="files"><div data-files-root="/workspace">files</div></section>
+        </div>`);
+      window.fixture.sidebarRight.active = () => ({ id: 'web', kind: 'browser' });
+      window.copyPeek();
+      window.showPeek(null);
+      document.getElementById('composer').focus();
+      window.fixture.navigate({}, 'shortcutter.copyUrl');
+      panel.querySelector('[data-sp-pane=files]').setAttribute('data-sp-active', '');
+      window.fixture.navigate({}, 'shortcutter.copyUrl');
+    });
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), ['https://peek.invalid/', filePath, '/workspace']);
+  }, peekOptions);
+  await check('Peek copy stays blocked for other tools, the picker, menus, nested dialogs and stale panes', async page => {
+    await preparePeek(page);
+    const { results, consumed } = await page.evaluate(() => {
+      window.showPeek('term', '<div class="xterm">terminal</div>');
+      const results = { terminal: window.copyPeek() };
+      const peek = window.showPeek('image', 'preview');
+      results.navigation = window.fixture.navigate({});
+      const consumed = window.fixture.emitKey({ code: 'KeyB' });
+      const overlay = document.createElement('div');
+      overlay.role = 'menu';
+      document.body.append(overlay);
+      results.menu = window.copyPeek();
+      overlay.removeAttribute('role');
+      overlay.setAttribute('data-menu-popup', '');
+      results.popup = window.copyPeek();
+      overlay.removeAttribute('data-menu-popup');
+      overlay.role = 'dialog';
+      overlay.setAttribute('aria-modal', 'true');
+      results.dialog = window.copyPeek();
+      document.body.prepend(overlay);
+      results.secondDialog = window.copyPeek();
+      overlay.remove();
+      peek.setAttribute('inert', '');
+      results.inert = window.copyPeek();
+      peek.removeAttribute('inert');
+      peek.dataset.sidebarRightSession = 's2';
+      results.staleSession = window.copyPeek();
+      window.showPeek(null);
+      overlay.setAttribute('aria-label', 'Peek');
+      document.body.append(overlay);
+      results.picker = window.copyPeek();
+      return { results, consumed };
+    });
+    assert.equal(consumed, false, 'single-key navigation remains inactive');
+    for (const [scenario, status] of Object.entries(results)) assert.equal(status, 'blocked', scenario);
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), []);
+  }, peekOptions);
   await check('Shift+Cmd+C copies the active file path from the composer and the URL from a focused split browser', async page => {
     await ready(page);
     await captureClipboard(page);

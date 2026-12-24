@@ -282,14 +282,16 @@ window.__ModuleLoader__.load({
       };
       const browserAddress = captured => [...document.querySelectorAll("[data-sidebar-right-tab] form input")]
         .find(el => inPaneTarget(captured, el) && isNavigationInput(el));
+      const hiddenTab = '[hidden], [inert], [aria-hidden="true"]';
+      const hiddenSplit = '[data-sp-stowed], [data-sp-parked], [data-sp-covered], [data-sp-offscreen]';
       const visibleTabBodies = (sessionId, candidates) => {
         const byId = new Map(candidates.map(tab => [tab.tabId, tab]));
         const byTab = new Map();
         for (const el of document.querySelectorAll("[data-sidebar-right-tab], [data-dockkit-content]")) {
           const tabId = el.dataset.sidebarRightTab || el.dataset.dockkitContent;
           const tab = byId.get(tabId);
-          // Inactive tabs can still have visible titles and mounted, hidden bodies.
-          if (!tab || !visible(el) || el.closest('[role="tab"], [data-dockkit-strip], [data-dockkit-float-title], [hidden], [inert], [aria-hidden="true"]')) continue;
+          // Splits retains dismissed Peek bodies at full size. Only the modal path can use them.
+          if (!tab || !visible(el) || el.closest(`[role="tab"], [data-dockkit-strip], [data-dockkit-float-title], ${hiddenTab}, [data-sp-peek]`)) continue;
           const ownerSession = ctx.sidebarRight.focusedTarget(el)?.sessionId
             ?? el.closest("[data-sidebar-right-session]")?.getAttribute("data-sidebar-right-session");
           if (ownerSession !== sessionId) continue;
@@ -298,20 +300,46 @@ window.__ModuleLoader__.load({
         return [...byTab.values()];
       };
       const hasFilesExplorer = container => !!container.querySelector("[data-files-page], [data-files-navigator], [data-files-state], [data-files-entry][data-files-path], [data-files-path][title], [data-files-root]");
-      const resolveAddressTab = input => {
+      const isFilePreview = tab => tab?.contentId?.startsWith("dsh-resource://file/");
+      const addressTabAfterPeek = (sessionId, tabId) => {
+        // DSH can keep the dismissed float active after focus returns to Chat.
+        // Prefer Splits' active pane, then DockKit's highest remaining float.
+        for (const peek of document.querySelectorAll("[data-sp-peek][data-sp-stowed]")) {
+          if (peek.dataset.dockkitContent !== tabId) continue;
+          const panel = peek.closest("[data-sidebar-right-session]");
+          if (panel?.dataset.sidebarRightSession !== sessionId) continue;
+          const panes = [...panel.querySelectorAll('[data-dockkit-content][data-sp-pane]:not([data-sp-peek])')]
+            .filter(el => !el.closest(`${hiddenTab}, ${hiddenSplit}`) && visible(el));
+          const front = panes.find(el => el.hasAttribute("data-sp-active"))
+            ?? panes.sort((a, b) => Number(b.parentElement.style.order) - Number(a.parentElement.style.order))[0];
+          return front?.dataset.dockkitContent;
+        }
+        return tabId;
+      };
+      const resolveAddressTab = (input, peek) => {
         const sessionId = mounted();
         if (!sessionId || activePanel()) return;
         const open = tabs();
         const origin = input?.target instanceof Element ? input.target : document.activeElement;
+        if (peek) {
+          // Peek owns the command even while focus is settling. Never fall back to a split behind it.
+          if (peek.closest(`${hiddenTab}, ${hiddenSplit}`)) return;
+          const owner = ctx.sidebarRight.focusedTarget(peek);
+          if (owner?.sessionId !== sessionId || owner.tabId !== peek.dataset.dockkitContent) return;
+          const tab = open.find(tab => tab.tabId === owner.tabId);
+          if (isFilePreview(tab)) return { ...tab, el: peek, addressKind: "file", origin };
+          if (tab?.kind === "browser" || tab?.kind === "files") return { ...tab, el: peek, addressKind: tab.kind, origin };
+          return;
+        }
         const focused = ctx.sidebarRight.focusedTarget(origin);
         const focusedId = focused?.sessionId === sessionId ? focused.tabId : undefined;
         const activeId = ctx.sidebarRight.active()?.id;
         const rememberedRightId = !focusedId && !["conversation", "sidebar", "settings"].includes(area) && target?.sessionId === sessionId
           ? target.tabId
           : undefined;
-        const preferredId = focusedId ?? rememberedRightId ?? activeId;
+        const preferredId = addressTabAfterPeek(sessionId, focusedId ?? rememberedRightId ?? activeId);
         const current = open.find(tab => tab.tabId === preferredId);
-        if (current?.contentId?.startsWith("dsh-resource://file/")) {
+        if (isFilePreview(current)) {
           const visibleFile = visibleTabBodies(sessionId, [current])[0];
           if (visibleFile) return { ...visibleFile, addressKind: "file", origin };
         }
@@ -399,8 +427,7 @@ window.__ModuleLoader__.load({
           document.removeEventListener("copy", onCopy, true);
         }
       };
-      const copyCurrentAddress = async input => {
-        const tab = resolveAddressTab(input);
+      const copyCurrentAddress = async tab => {
         if (!tab) { tell(copy.noDocument, true, "warn"); return; }
         const isFile = tab.addressKind !== "browser";
         const address = tab.addressKind === "files"
@@ -1314,13 +1341,22 @@ window.__ModuleLoader__.load({
           id: COPY_URL_ID, label: () => copy.nativeCopy,
           aliases: ["copy url", "copy browser url", "copy file path", "复制网址", "复制浏览器网址", "复制文件路径"],
           defaults: { "desktop:macos": DEFAULT_COPY_URL_BINDING },
-          regions: ["page", "editable", "terminal"], modals: [],
+          regions: ["page", "editable", "terminal"], modals: ["other"],
           resolve: input => {
             const nativeWebviewTarget = input?.source === "webview" ? input.target : null;
-            const context = navigationContext({ nativeWebviewTarget });
-            return context.scope || ["menu", "modal", "inactive", "composition"].includes(context.reason)
-              ? { status: "blocked", reason: "modal" }
-              : { status: "handled", run: () => { void copyCurrentAddress(input); } };
+            const { reason, scope, modals } = navigationContext({ nativeWebviewTarget });
+            const blocked = { status: "blocked", reason: "modal" };
+            if (scope || ["menu", "inactive", "composition"].includes(reason)) return blocked;
+            // DSH labels unnamed dialogs "other". Only a sole Splits Peek tool can opt in.
+            let peek;
+            if (reason === "modal" || input?.modal) {
+              if (modals.length !== 1 || (input?.modal && input.modal !== "other")) return blocked;
+              peek = modals[0];
+              if (!peek.matches('[role="dialog"][data-sp-peek][data-dockkit-content]')) return blocked;
+            }
+            const tab = resolveAddressTab(input, peek);
+            if (peek && !tab) return blocked;
+            return { status: "handled", run: () => { void copyCurrentAddress(tab); } };
           }
         };
         try { return ctx.shortcuts.register(command); }

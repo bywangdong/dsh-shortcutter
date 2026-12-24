@@ -156,7 +156,7 @@
     "saveBinding": "Save shortcut",
     "cancel": "Cancel",
     "copyTitle": "Copy URL or file path",
-    "copyDescription": "Copy the open page URL or the full path from Files or a file preview, even while typing in chat. Change this shortcut in DSH settings.",
+    "copyDescription": "Copy the open page URL or the full path from Files or a file preview, even while typing in chat. When Peek is open, only its URL or path is copied. Change this shortcut in DSH settings.",
     "activation": "Activation",
     "autoNavigate": "Start in Shortcut Mode. Pause while typing and resume when the input loses focus.",
     "shortcuts": "Shortcuts",

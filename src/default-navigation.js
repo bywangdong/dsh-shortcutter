@@ -22,7 +22,7 @@ export function readNavigationContext(doc, { enabled = true, composing = false, 
   const active = doc.activeElement;
   const visible = element => element.isConnected && !!element.getClientRects().length
     && doc.defaultView.getComputedStyle(element).visibility !== 'hidden';
-  const menus = [...doc.querySelectorAll('[role="menu"], [role="listbox"]')].filter(visible);
+  const menus = [...doc.querySelectorAll('[data-menu-popup], [role="menu"], [role="listbox"]')].filter(visible);
   const modals = [...doc.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')].filter(visible);
   const top = modals.findLast(element => element.matches('dialog:modal')) || modals.at(-1);
   const scope = top?.matches('[data-shortcut-modal="settings"], [data-sc-navigation-dialog]') ? top : null;
@@ -38,7 +38,7 @@ export function readNavigationContext(doc, { enabled = true, composing = false, 
     : isNavigationContent(active) ? 'content'
     : isNavigationInput(active) ? 'input'
     : !enabled ? 'disabled' : 'navigation';
-  return { navigating: reason === 'navigation', reason, active, scope,
+  return { navigating: reason === 'navigation', reason, active, scope, modals,
     sidebarDrawer: top?.matches('[data-shortcut-modal="sidebar"]') ? top : null };
 }
 
@@ -74,7 +74,7 @@ export function observeNavigationContext(doc, { read, changed, ignore = () => fa
     ['visibilitychange', refresh], ['compositionstart', start], ['compositionend', end], ['keydown', keydown]];
   for (const [type, handler] of events) doc.addEventListener(type, handler, true);
   win.addEventListener('focus', refresh); win.addEventListener('blur', refresh);
-  const overlays = 'dialog, [role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"]';
+  const overlays = 'dialog, [data-menu-popup], [role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"]';
   const observer = new win.MutationObserver(records => {
     // Streaming output and terminal rows do not change input ownership. Keep
     // removals of the focused control and changes inside/to an overlay live.
@@ -84,7 +84,7 @@ export function observeNavigationContext(doc, { read, changed, ignore = () => fa
           && (node.matches(overlays) || node.querySelector(overlays)))))) schedule();
   });
   observer.observe(doc.body, { childList: true, subtree: true, attributes: true,
-    attributeFilter: ['open', 'role', 'aria-modal', 'contenteditable', 'disabled', 'inert', 'data-shortcut-modal'] });
+    attributeFilter: ['open', 'role', 'aria-modal', 'contenteditable', 'disabled', 'inert', 'data-shortcut-modal', 'data-menu-popup'] });
   refresh();
   return { refresh, dispose() {
     disposed = true; win.clearTimeout(timer); observer.disconnect();
