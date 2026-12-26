@@ -11,7 +11,8 @@ body>:not(#frame){-webkit-app-region:no-drag}
 
 export function setup({ instrument = false, openState = 'open', nodes = 2000, autoFullscreen = false, legacySettingsSections = false,
   hasSessionStatus = true, legacyFullscreen = false, toolMountDelay = 0, filePaths = {},
-  initialTabs = [{ sessionId: 's1', tabId: 'b1', kind: 'browser' }], activeTabId = initialTabs[0]?.tabId } = {}) {
+  initialTabs = [{ sessionId: 's1', tabId: 'b1', kind: 'browser' }], activeTabId = initialTabs[0]?.tabId,
+  splitsPreRegistered = false, splitsPreMounted = false } = {}) {
   window.counts = {};
   window.count = key => { window.counts[key] = (window.counts[key] || 0) + 1; };
   if (instrument) {
@@ -53,6 +54,19 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
   const target = () => ({ sessionId: mounted.getSnapshot(), tabId: currentId, paneId: 'p1', host: 'dock', occurrence, navigationRevision });
   let Preferences, preferencesRoot, activeBundle = null;
   const registeredSlots = [];
+  const overlayEntries = [];
+  const overlaySlotListeners = new Set();
+  const notifyOverlaySlot = () => { for (const fn of [...overlaySlotListeners]) fn(); };
+  if (splitsPreRegistered) {
+    overlayEntries.push(splitsPreRegistered === 'flat'
+      ? { id: 'dsh-splits' }
+      : { options: { name: 'shell.overlay', id: 'dsh-splits', order: 600 } });
+  }
+  if (splitsPreMounted) {
+    const marker = document.createElement('div');
+    marker.dataset.dshSplits = '';
+    document.getElementById('overlay').append(marker);
+  }
   const renderGlobalPanel = () => {
     const panelId = panelInfo.getSnapshot().activePanelId;
     preferencesRoot?.unmount(); preferencesRoot = undefined;
@@ -107,7 +121,7 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
   };
   renderTool();
   renderPresentation();
-  const cleanups = [], commands = new Map();
+  const cleanups = [], commands = new Map(), savedBindings = new Map();
   const defaults = {
     'magic-shortcuts.navigate': { code: 'Escape', modifiers: ['alt'] },
     'shortcutter.copyUrl': { code: 'KeyC', modifiers: ['primary', 'shift'] }
@@ -118,7 +132,16 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
     const order = ['control', 'alt', 'shift', 'meta'];
     return { binding, keys: [...[...binding.modifiers].sort((a, b) => order.indexOf(a) - order.indexOf(b)).map(m => ({ meta: '⌘', shift: '⇧', alt: '⌥', control: '⌃' })[m]), binding.code === 'Escape' ? 'Esc' : binding.code === 'Semicolon' ? ';' : binding.code.replace('Key', '')] };
   };
-  const catalog = store(Object.entries(defaults).map(([id, binding]) => ({ id, ...describe(binding), modified: false, issue: null, conflicts: [] })));
+  const catalog = store([]);
+  const syncCatalog = () => {
+    catalog.set([...commands.values()].map(command => {
+      const override = savedBindings.get(command.id);
+      const binding = override ? override.binding : (command.defaults?.['desktop:macos'] ?? null);
+      return binding
+        ? { id: command.id, ...describe(binding), modified: !!override?.modified, issue: null, conflicts: [] }
+        : { id: command.id, binding: null, keys: [], modified: !!override?.modified, issue: null, conflicts: [] };
+    }));
+  };
   const shortcutConfig = store({ revision: 0 });
   const native = { recording: false, edits: [], conflicts: [], result: undefined, throws: false };
   const workspace = {
@@ -215,7 +238,14 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
     slots: {
       inject(_name, fn) { return fn(); },
       entriesOfSlot(name) {
-        return name === 'sidebar.settings' ? [settingsShell] : [];
+        if (name === 'sidebar.settings') return [settingsShell];
+        if (name === 'shell.overlay') return [...overlayEntries];
+        return [];
+      },
+      subscribe(name, fn) {
+        if (name !== 'shell.overlay') return () => {};
+        overlaySlotListeners.add(fn);
+        return () => overlaySlotListeners.delete(fn);
       },
       register(spec, Component) {
         registeredSlots.push(spec.key ? `${spec.name}:${spec.key}` : `${spec.name}:${spec.id}`);
@@ -224,8 +254,21 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
           return () => { preferencesRoot?.unmount(); preferencesRoot = undefined; Preferences = undefined; };
         }
         if (spec.name === 'shell.overlay') {
-          const root = window.createRoot(document.getElementById('overlay'));
-          root.render(window.React.createElement(Component)); return () => root.unmount();
+          const entry = { options: { ...spec }, component: Component };
+          overlayEntries.push(entry);
+          notifyOverlaySlot();
+          const host = document.createElement('div');
+          host.dataset.fixtureOverlayEntry = spec.id || '';
+          document.getElementById('overlay').append(host);
+          const root = window.createRoot(host);
+          root.render(window.React.createElement(Component));
+          return () => {
+            const index = overlayEntries.indexOf(entry);
+            if (index !== -1) overlayEntries.splice(index, 1);
+            notifyOverlaySlot();
+            root.unmount();
+            host.remove();
+          };
         }
         return () => {};
       }
@@ -241,11 +284,20 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
         if (revision !== shortcutConfig.getSnapshot().revision) return { status: 'stale' };
         const reset = operation.type === 'reset';
         const binding = reset ? defaults[operation.id] : operation.binding;
-        catalog.set(catalog.getSnapshot().map(row => row.id === operation.id ? { ...row, ...describe(binding), modified: !reset } : row));
+        if (reset) savedBindings.delete(operation.id);
+        else savedBindings.set(operation.id, { binding, modified: true });
+        syncCatalog();
         shortcutConfig.set({ revision: revision + 1 });
         return { status: 'saved' };
       },
-      register(command) { commands.set(command.id, command); return () => commands.delete(command.id); },
+      register(command) {
+        commands.set(command.id, command);
+        syncCatalog();
+        return () => {
+          if (commands.get(command.id) === command) commands.delete(command.id);
+          syncCatalog();
+        };
+      },
       observeFixedInput(fn) { window.fixedInput = fn; return () => { window.fixedInput = undefined; }; },
       recording(value) { native.recording = value; return Promise.resolve(); } },
     sidebarRight, sessions: { list: sessionList, binding: id => id ? { session, ctx: {} } : undefined }, workspaces: { list: workspaceList },
@@ -271,8 +323,61 @@ export function setup({ instrument = false, openState = 'open', nodes = 2000, au
   for (const type of ['pointerdown', 'focusin']) {
     document.addEventListener(type, () => window.fixedInput?.({ type: 'reset' }), true);
   }
+  let splitsSlotEntry = null, splitsDomEl = null, splitsCopyDispose = null;
+  const splits = {
+    enable({ dispatch = true, mountDom = true, registerSlot = true, registerCopy = false } = {}) {
+      if (registerSlot && !splitsSlotEntry) {
+        splitsSlotEntry = { options: { name: 'shell.overlay', id: 'dsh-splits', order: 600 } };
+        overlayEntries.push(splitsSlotEntry);
+        notifyOverlaySlot();
+      }
+      if (dispatch) {
+        window.dispatchEvent(new CustomEvent('dsh-splits:state', { detail: { active: true } }));
+      }
+      const shortcutterHadCopyBeforeSplitsRegister = commands.has('shortcutter.copyUrl');
+      if (registerCopy && !splitsCopyDispose) {
+        splitsCopyDispose = ctx.shortcuts.register({
+          id: 'dsh-splits.copyUrl',
+          label: () => 'Splits · 复制网址或文件路径',
+          defaults: { 'desktop:macos': { code: 'KeyC', modifiers: ['primary', 'shift'] } },
+          regions: ['page', 'editable', 'terminal'],
+          modals: ['other'],
+          resolve: () => ({ status: 'handled', run: () => {} })
+        });
+      }
+      if (mountDom && !splitsDomEl) {
+        splitsDomEl = document.createElement('div');
+        splitsDomEl.dataset.dshSplits = '';
+        document.getElementById('overlay').append(splitsDomEl);
+      }
+      return { shortcutterHadCopyBeforeSplitsRegister };
+    },
+    disable({ dispatch = true, unmountDom = true, unregisterSlot = true, deferDomUnmount = false } = {}) {
+      splitsCopyDispose?.();
+      splitsCopyDispose = null;
+      if (unregisterSlot) {
+        for (let i = overlayEntries.length - 1; i >= 0; i--) {
+          if (overlayEntries[i]?.options?.id === 'dsh-splits' || overlayEntries[i]?.id === 'dsh-splits') {
+            overlayEntries.splice(i, 1);
+          }
+        }
+        splitsSlotEntry = null;
+        notifyOverlaySlot();
+      }
+      const removeDom = () => {
+        splitsDomEl?.remove();
+        splitsDomEl = null;
+        for (const el of document.querySelectorAll('[data-dsh-splits]')) el.remove();
+      };
+      if (unmountDom && !deferDomUnmount) removeDom();
+      if (dispatch) {
+        window.dispatchEvent(new CustomEvent('dsh-splits:state', { detail: { active: false } }));
+      }
+      if (unmountDom && deferDomUnmount) setTimeout(removeDom, 15);
+    }
+  };
   window.fixture = {
-    locale, session, sessionList, workspaceList, sessionStatus, terminal, sidebarRight, panelInfo, availablePanels, layout: ctx.layout, emitKey, native, catalog, shortcutConfig, workspace, commands, registeredSlots, pluginNavigation,
+    locale, session, sessionList, workspaceList, sessionStatus, terminal, sidebarRight, panelInfo, availablePanels, layout: ctx.layout, emitKey, native, catalog, shortcutConfig, workspace, commands, registeredSlots, overlayEntries, overlaySlotListeners, pluginNavigation, splits,
     commitSession(id, openState = 'loading') {
       selectedSession = id; session.set({ openState, running: false }); selectPanel(null);
     },

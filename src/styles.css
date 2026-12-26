@@ -136,6 +136,9 @@ body[data-ds-dark-theme] .sc-notice[data-sc-compact] { box-shadow: 0 10px 32px #
 .sc-preferences h3 { font-size: 14px; font-weight: 500; line-height: 20px; margin: 0; }
 .sc-preferences p { color: var(--sc-muted); font-size: 12px; line-height: 1.6; margin: 4px 0 0; }
 .sc-preferences .sc-settings-body { padding: 0; overflow: visible; }
+.sc-preferences .sc-paused-banner { display: flex; align-items: flex-start; gap: 9px; padding: 10px 12px; margin-bottom: 18px; border: 1px solid var(--sc-line); border-radius: var(--dsw-radius-md, 8px); background: var(--sc-key); }
+.sc-preferences .sc-paused-banner p { margin: 0; color: var(--sc-fg); font-size: 12px; line-height: 1.55; }
+.sc-preferences .sc-paused-dot { width: 6px; height: 6px; margin-top: 6px; border-radius: 50%; flex-shrink: 0; background: var(--sc-muted); }
 .sc-preferences .sc-preference-section + .sc-preference-section { border-top: 1px solid var(--sc-line); margin-top: 18px; padding-top: 18px; }
 .sc-preferences button, .sc-preferences input { color: inherit; font: inherit; }
 .sc-preferences button { cursor: pointer; padding: 5px 12px; border: 1px solid var(--sc-line); border-radius: var(--dsw-radius-md, 7px); background: transparent; font-size: 12px; white-space: nowrap; }

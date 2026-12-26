@@ -1436,158 +1436,193 @@ export async function pluginChecks(createPage) {
     { sessionId: 's1', tabId: 'image', kind: 'text', contentId: fileAddress },
     { sessionId: 's1', tabId: 'b1', kind: 'browser' }
   ];
-  const peekTabs = [...fileTabs,
-    { sessionId: 's1', tabId: 'tree', kind: 'files' },
-    { sessionId: 's1', tabId: 'web', kind: 'browser' },
-    { sessionId: 's1', tabId: 'term', kind: 'terminal' }
-  ];
-  const peekOptions = { initialTabs: peekTabs, activeTabId: 'b1', filePaths: { [fileAddress]: filePath } };
-  const preparePeek = async page => {
+  for (const [label, options] of [
+    ['shell.overlay already has dsh-splits (StoredEntry)', { splitsPreRegistered: true }],
+    ['shell.overlay already has dsh-splits (flat entry)', { splitsPreRegistered: 'flat' }],
+    ['DOM already mounts [data-dsh-splits]', { splitsPreMounted: true }]
+  ]) {
+    await check(`starts completely dormant when ${label} and shows localized paused notice in Preferences`, async page => {
+      await settle(page);
+      const snapshot = await page.evaluate(() => ({
+        commands: [...window.fixture.commands.keys()],
+        catalogIds: window.fixture.catalog.getSnapshot().map(r => r.id),
+        hasFixedInput: Boolean(window.fixedInput),
+        mountedListeners: window.fixture.sidebarRight.mounted.listenerCount(),
+        openTabsListeners: window.fixture.sidebarRight.openTabs.listenerCount(),
+        panelListeners: window.fixture.panelInfo.listenerCount(),
+        overlayEntries: window.fixture.overlayEntries.map(e => e.options?.id || e.id),
+        activeId: document.activeElement?.id || document.activeElement?.tagName
+      }));
+      assert.deepEqual(snapshot.commands, []);
+      assert.deepEqual(snapshot.catalogIds, []);
+      assert.equal(snapshot.hasFixedInput, false);
+      assert.equal(snapshot.mountedListeners, 0);
+      assert.equal(snapshot.openTabsListeners, 0);
+      assert.equal(snapshot.panelListeners, 0);
+      assert.equal(snapshot.overlayEntries.includes('shortcutter'), false);
+      assert.notEqual(snapshot.activeId, 'sc-navigation-anchor');
+      assert.equal(await page.locator('.sc-root, #sc-navigation-anchor, .sc-focus-cue, .sc-tab-badges, .sc-panel, .sc-notice, .sc-peek, .sc-session-search').count(), 0);
+      assert.equal(await key(page, 'KeyG'), false);
+      assert.equal(await key(page, 'KeyB'), false);
+      assert.equal(await key(page, 'Slash', { shift: true }), false);
+      await page.locator('#composer').focus();
+      await page.keyboard.press('Escape');
+      assert.equal(await page.evaluate(() => document.activeElement?.id), 'composer', 'Esc in composer is not intercepted while dormant');
+
+      // Preferences remains accessible with calm paused notice and no misleading "未注册 / Not registered" warnings.
+      await page.evaluate(() => window.fixture.preferences());
+      await settle(page);
+      assert.equal(await page.locator('[data-sc-splits-paused]').textContent(), '检测到已启用 DSH Splits，Shortcutter 当前暂不生效；停用 Splits 后会自动恢复。');
+      assert.equal(await page.locator('[data-sc-return]').textContent(), '已暂停');
+      assert.equal(await page.locator('[data-sc-copy-url]').textContent(), '已暂停');
+      assert.equal(await page.locator('.sc-preferences').getByText('未注册').count(), 0);
+      assert.equal(await page.getByRole('button', { name: '⌥ Esc（默认）', exact: true }).isDisabled(), true);
+      assert.equal(await page.getByRole('button', { name: '自定义…', exact: true }).isDisabled(), true);
+
+      // Live locale switch updates paused notice cleanly while dormant.
+      await page.evaluate(() => window.fixture.locale.set({ active: 'en-US' }));
+      await settle(page);
+      assert.equal(await page.locator('[data-sc-splits-paused]').textContent(), 'DSH Splits is active, so Shortcutter is paused. It resumes automatically when Splits is disabled.');
+      assert.equal(await page.locator('[data-sc-return]').textContent(), 'Paused');
+      assert.equal(await page.locator('[data-sc-copy-url]').textContent(), 'Paused');
+      assert.equal(await page.locator('.sc-preferences').getByText('Not registered').count(), 0);
+
+      // Clean plugin disposal removes remaining locale/slot/guard subscriptions.
+      await page.evaluate(() => window.fixture.dispose());
+      await settle(page);
+      assert.equal(await page.evaluate(() => window.fixture.locale.listenerCount()), 0);
+      assert.equal(await page.evaluate(() => window.fixture.overlaySlotListeners.size), 0);
+    }, options);
+  }
+  await check('hot-suspends synchronously on dsh-splits:state { active: true } before Splits registers ⇧⌘C and restores focus', async page => {
+    await ready(page);
+    await page.locator('#ordinary').focus();
+    await settle(page);
+    assert.equal(await page.evaluate(() => window.fixture.navigate()), 'handled');
+    await ready(page);
+    await key(page, 'Slash', { shift: true });
+    await settle(page);
+    assert.equal(await page.locator('.sc-panel').count(), 1);
+    assert.equal(await page.locator('.sc-focus-cue').count(), 1);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'sc-navigation-anchor');
+
+    const syncCheck = await page.evaluate(() => {
+      const result = window.fixture.splits.enable({ dispatch: true, mountDom: true, registerSlot: true, registerCopy: true });
+      return {
+        ...result,
+        commands: [...window.fixture.commands.keys()],
+        hasFixedInput: Boolean(window.fixedInput),
+        mountedListeners: window.fixture.sidebarRight.mounted.listenerCount(),
+        openTabsListeners: window.fixture.sidebarRight.openTabs.listenerCount(),
+        panelListeners: window.fixture.panelInfo.listenerCount(),
+        activeId: document.activeElement?.id
+      };
+    });
+    assert.equal(syncCheck.shortcutterHadCopyBeforeSplitsRegister, false, 'shortcutter.copyUrl unregistered synchronously before Splits registers ⇧⌘C');
+    assert.deepEqual(syncCheck.commands, ['dsh-splits.copyUrl']);
+    assert.equal(syncCheck.hasFixedInput, false);
+    assert.equal(syncCheck.mountedListeners, 0);
+    assert.equal(syncCheck.openTabsListeners, 0);
+    assert.equal(syncCheck.panelListeners, 0);
+    assert.equal(syncCheck.activeId, 'ordinary', 'focus restored from sc-anchor to prior element');
+    await settle(page);
+    assert.equal(await page.locator('.sc-root, #sc-navigation-anchor, .sc-focus-cue, .sc-tab-badges, .sc-panel, .sc-notice, .sc-peek, .sc-session-search').count(), 0);
+    assert.equal(await key(page, 'KeyB'), false);
+    assert.equal(await key(page, 'KeyG'), false);
+
+    // Zero background work while paused.
+    await page.evaluate(() => {
+      window.counts = {};
+      document.getElementById('log').append(document.createElement('p'));
+      window.fixture.click('ordinary');
+    });
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => ({ ...window.counts })), {});
+
+    // Preferences reflects paused state without "未注册".
+    await page.evaluate(() => window.fixture.preferences());
+    await settle(page);
+    assert.equal(await page.locator('[data-sc-splits-paused]').count(), 1);
+    assert.equal(await page.locator('.sc-preferences').getByText('未注册').count(), 0);
+  });
+  await check('hot-resumes cleanly on dsh-splits:state { active: false } even with deferred DOM unmount, restoring Shortcut Mode and native ⇧⌘C', async page => {
+    await settle(page);
+    await captureClipboard(page);
+    await page.evaluate(() => window.fixture.preferences());
+    await settle(page);
+    assert.equal(await page.locator('[data-sc-splits-paused]').count(), 1);
+
+    // Disable Splits with deferred DOM unmount (simulating async React commit after { active: false }).
+    const afterResume = await page.evaluate(() => {
+      window.fixture.splits.disable({ dispatch: true, unmountDom: true, unregisterSlot: true, deferDomUnmount: true });
+      return {
+        commands: [...window.fixture.commands.keys()],
+        hasFixedInput: Boolean(window.fixedInput)
+      };
+    });
+    assert.deepEqual(afterResume.commands, ['magic-shortcuts.navigate', 'shortcutter.copyUrl']);
+    assert.equal(afterResume.hasFixedInput, true);
+    await settle(page);
+    assert.equal(await page.locator('[data-sc-splits-paused]').count(), 0);
+    assert.equal(await page.locator('[data-sc-return]').textContent(), '⌥ Esc');
+    assert.equal(await page.locator('[data-sc-copy-url]').textContent(), '⇧ ⌘ C');
+    assert.equal(await page.getByRole('button', { name: '⌥ Esc（默认）', exact: true }).isDisabled(), false);
+
+    // Return to session: Shortcut Mode and native ⇧⌘C both work seamlessly!
+    await page.evaluate(() => {
+      window.fixture.layout.selectPanel(null);
+      const view = document.createElement('webview');
+      view.dataset.sidebarBrowserFrame = '';
+      view.getURL = () => 'https://example.org/native-copy';
+      document.querySelector('[data-dockkit-pane]').append(view);
+    });
+    await ready(page);
+    assert.equal(await page.locator('.sc-focus-cue').count(), 1);
+    assert.equal(await key(page, 'KeyS'), true);
+    await settle(page);
+    assert.equal(await page.evaluate(() => document.getElementById('frame').hasAttribute('data-sidebar-collapsed')), true);
+    assert.equal(await page.evaluate(() => window.fixture.navigate({}, 'shortcutter.copyUrl')), 'handled');
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), ['https://example.org/native-copy']);
+    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '已复制网址 · example.org');
+
+    // Second live enable -> disable cycle remains clean.
+    await page.evaluate(() => window.fixture.splits.enable({ dispatch: true, mountDom: true, registerSlot: true }));
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => [...window.fixture.commands.keys()]), []);
+    assert.equal(await page.locator('.sc-root, .sc-focus-cue, .sc-notice').count(), 0);
+    await page.evaluate(() => window.fixture.splits.disable({ dispatch: true, unmountDom: true, unregisterSlot: true }));
+    await ready(page);
+    assert.deepEqual(await page.evaluate(() => [...window.fixture.commands.keys()]), ['magic-shortcuts.navigate', 'shortcutter.copyUrl']);
+  }, { splitsPreRegistered: true, splitsPreMounted: true });
+  await check('fallback MutationObserver suspends on [data-dsh-splits] mount and resumes on DOM removal without dsh-splits:state', async page => {
     await ready(page);
     await captureClipboard(page);
     await page.evaluate(() => {
-      const panel = document.querySelector('[data-sidebar-right-session]');
-      const background = document.createElement('webview');
-      background.dataset.sidebarBrowserFrame = '';
-      background.getURL = () => 'https://background.invalid/';
-      document.querySelector('[data-dockkit-pane]').append(background);
-      // Splits retains the parent and the dismissed Peek, including their tab bodies.
-      window.showPeek = (id, html) => {
-        const previous = panel.querySelector('[data-sp-peek][aria-modal]');
-        if (previous) {
-          previous.removeAttribute('role');
-          previous.removeAttribute('aria-modal');
-          previous.setAttribute('data-sp-stowed', '');
-          previous.style.contentVisibility = 'hidden';
-        }
-        if (!id) return;
-        let pane = panel.querySelector(`[data-dockkit-content="${id}"]`);
-        if (!pane) {
-          pane = document.createElement('section');
-          pane.dataset.dockkitFloat = 'float-' + id;
-          pane.dataset.dockkitContent = id;
-          pane.dataset.spPeek = '';
-          pane.innerHTML = `<div data-sidebar-right-tab="${id}">${html}</div>`;
-          panel.append(pane);
-        }
-        pane.removeAttribute('data-sp-stowed');
-        pane.style.contentVisibility = '';
-        pane.setAttribute('role', 'dialog');
-        pane.setAttribute('aria-modal', 'true');
-        return pane;
-      };
-      window.copyPeek = (source = 'keyboard') => window.fixture.navigate({
-        target: document.activeElement, source, modal: 'other'
-      }, 'shortcutter.copyUrl');
+      const view = document.createElement('webview');
+      view.dataset.sidebarBrowserFrame = '';
+      view.getURL = () => 'https://example.org/after-fallback';
+      document.querySelector('[data-dockkit-pane]').append(view);
+      // Older Splits mount without dispatching dsh-splits:state or slot registration.
+      const marker = document.createElement('div');
+      marker.id = 'legacy-splits';
+      marker.dataset.dshSplits = '';
+      document.getElementById('overlay').append(marker);
     });
-  };
-  await check('Shift+Cmd+C targets the front Peek through file tree, preview, back and dismissal', async page => {
-    await preparePeek(page);
-    const statuses = await page.evaluate(() => {
-      const tree = window.showPeek('tree', `<ul data-files-root="/workspace">
-        <li data-files-entry="directory" data-files-path="src"><button aria-current="true">src</button></li>
-        <li data-files-entry="file" data-files-path="src/app.js"><button id="peek-file">app.js</button></li>
-      </ul>`);
-      tree.querySelector('#peek-file').focus();
-      const results = [window.copyPeek()];
-      window.showPeek('image', '<span data-textpreview-path>…/preview.png</span>');
-      results.push(window.copyPeek());
-      window.showPeek('tree');
-      document.getElementById('address').focus();
-      results.push(window.copyPeek());
-      window.showPeek(null);
-      results.push(window.fixture.navigate({}, 'shortcutter.copyUrl'));
-      return results;
-    });
-    assert.deepEqual(statuses, Array(4).fill('handled'));
-    assert.deepEqual(await page.evaluate(() => window.asyncCopied), [
-      '/workspace/src/app.js', filePath, '/workspace/src', 'https://background.invalid/'
-    ]);
-  }, peekOptions);
-  await check('Shift+Cmd+C reads the native Peek webview only, preserving focus and ignoring drafts and stowed pages', async page => {
-    await preparePeek(page);
-    await page.evaluate(() => {
-      const pane = window.showPeek('web', '<input value="https://draft.invalid/"><webview tabindex="0" data-sidebar-browser-frame style="display:block;height:80px"></webview>');
-      const view = window.testWebview = pane.querySelector('webview');
-      view.getURL = () => 'https://peek.invalid/page';
-      view.focus();
-      Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false });
-    });
-    assert.equal(await page.evaluate(() => window.copyPeek()), 'blocked');
-    assert.equal(await page.evaluate(() => window.copyPeek('webview')), 'handled');
-    assert.equal(await page.evaluate(() => document.activeElement === window.testWebview), true);
-    await page.evaluate(() => { window.testWebview.getURL = () => 'about:blank'; });
-    assert.equal(await page.evaluate(() => window.copyPeek('webview')), 'handled');
     await settle(page);
-    assert.equal(await page.locator('.sc-notice[data-sc-compact]').textContent(), '当前浏览器还没有可复制的网址。');
-    await page.evaluate(() => {
-      delete document.hasFocus;
-      window.testWebview.getURL = () => 'https://stowed.invalid/';
-      window.showPeek(null);
-    });
+    assert.deepEqual(await page.evaluate(() => [...window.fixture.commands.keys()]), []);
+    assert.equal(await page.evaluate(() => Boolean(window.fixedInput)), false);
+    assert.equal(await page.locator('.sc-root, #sc-navigation-anchor, .sc-focus-cue').count(), 0);
+    assert.equal(await key(page, 'KeyB'), false);
+
+    // Unexpected DOM teardown without dsh-splits:state resumes Shortcutter cleanly.
+    await page.evaluate(() => document.getElementById('legacy-splits').remove());
+    await ready(page);
+    assert.deepEqual(await page.evaluate(() => [...window.fixture.commands.keys()]), ['magic-shortcuts.navigate', 'shortcutter.copyUrl']);
     assert.equal(await page.evaluate(() => window.fixture.navigate({}, 'shortcutter.copyUrl')), 'handled');
-    assert.deepEqual(await page.evaluate(() => window.asyncCopied), ['https://peek.invalid/page', 'https://background.invalid/']);
-  }, peekOptions);
-  await check('Shift+Cmd+C returns to the previous split when DSH keeps the dismissed Peek active', async page => {
-    await preparePeek(page);
-    await page.evaluate(() => {
-      const panel = document.querySelector('[data-sidebar-right-session]');
-      const peek = window.showPeek('web', '<webview data-sidebar-browser-frame></webview>');
-      peek.querySelector('webview').getURL = () => 'https://peek.invalid/';
-      panel.insertAdjacentHTML('beforeend', `
-        <div data-dockkit-host="float" style="order:2">
-          <section data-dockkit-content="image" data-sp-pane="text">preview</section>
-        </div>
-        <div data-dockkit-host="float" style="order:1">
-          <section data-dockkit-content="tree" data-sp-pane="files"><div data-files-root="/workspace">files</div></section>
-        </div>`);
-      window.fixture.sidebarRight.active = () => ({ id: 'web', kind: 'browser' });
-      window.copyPeek();
-      window.showPeek(null);
-      document.getElementById('composer').focus();
-      window.fixture.navigate({}, 'shortcutter.copyUrl');
-      panel.querySelector('[data-sp-pane=files]').setAttribute('data-sp-active', '');
-      window.fixture.navigate({}, 'shortcutter.copyUrl');
-    });
-    assert.deepEqual(await page.evaluate(() => window.asyncCopied), ['https://peek.invalid/', filePath, '/workspace']);
-  }, peekOptions);
-  await check('Peek copy stays blocked for other tools, the picker, menus, nested dialogs and stale panes', async page => {
-    await preparePeek(page);
-    const { results, consumed } = await page.evaluate(() => {
-      window.showPeek('term', '<div class="xterm">terminal</div>');
-      const results = { terminal: window.copyPeek() };
-      const peek = window.showPeek('image', 'preview');
-      results.navigation = window.fixture.navigate({});
-      const consumed = window.fixture.emitKey({ code: 'KeyB' });
-      const overlay = document.createElement('div');
-      overlay.role = 'menu';
-      document.body.append(overlay);
-      results.menu = window.copyPeek();
-      overlay.removeAttribute('role');
-      overlay.setAttribute('data-menu-popup', '');
-      results.popup = window.copyPeek();
-      overlay.removeAttribute('data-menu-popup');
-      overlay.role = 'dialog';
-      overlay.setAttribute('aria-modal', 'true');
-      results.dialog = window.copyPeek();
-      document.body.prepend(overlay);
-      results.secondDialog = window.copyPeek();
-      overlay.remove();
-      peek.setAttribute('inert', '');
-      results.inert = window.copyPeek();
-      peek.removeAttribute('inert');
-      peek.dataset.sidebarRightSession = 's2';
-      results.staleSession = window.copyPeek();
-      window.showPeek(null);
-      overlay.setAttribute('aria-label', 'Peek');
-      document.body.append(overlay);
-      results.picker = window.copyPeek();
-      return { results, consumed };
-    });
-    assert.equal(consumed, false, 'single-key navigation remains inactive');
-    for (const [scenario, status] of Object.entries(results)) assert.equal(status, 'blocked', scenario);
-    assert.deepEqual(await page.evaluate(() => window.asyncCopied), []);
-  }, peekOptions);
+    await settle(page);
+    assert.deepEqual(await page.evaluate(() => window.asyncCopied), ['https://example.org/after-fallback']);
+  });
   await check('Shift+Cmd+C copies the active file path from the composer and the URL from a focused split browser', async page => {
     await ready(page);
     await captureClipboard(page);

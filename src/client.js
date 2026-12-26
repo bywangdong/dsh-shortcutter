@@ -37,15 +37,16 @@ window.__ModuleLoader__.load({
       const locale = ctx.get?.("locale") ?? ctx.locale;
       const currentCopy = () => messages(locale?.getSnapshot?.()?.active || document.documentElement.lang);
       let copy = currentCopy();
-      let anchor, scopeAnchor, root, layer, alive = true, revision = 0, serial = 0, pending, pendingTimer;
+      let anchor, scopeAnchor, root, layer, alive = true, runtimeActive = false, revision = 0, serial = 0, pending, pendingTimer;
       let navigationObserver, navigationScope = null, manualNavigation = false, handledEscape = false, altGraph = false;
       let navigating = false, hints = false, prefix = "", area = "conversation", target;
       let entryHint = false, hintDelayTimer, hintTimer, hintDeadline = 0, hintRemaining = 0, hoverPoint;
       let prefixShown = false, prefixToken = 0, prefixShowTimer, prefixExpireTimer;
-      let firstNavigation = true, seenSession = false, inputReset = 0, resetTimer;
+      let firstNavigation = true, seenSession = false, inputReset = 0, resetTimer, submitTimer;
       let notice = "", noticeCompact = false, noticeTone = "", noticeSeq = 0, noticeLeaving = false, noticeTimer, noticeExitTimer, returnElement;
       let searchRequest, searchDialog, sessionStatus, sessionHistory = [];
       let raw = null, storageError = "", config = defaultConfig(), stopRecording = () => {};
+      let splitsActive = false, stopRuntimeEffects = null;
       const listeners = new Set();
       const toolHistory = createToolTabHistory();
       try {
@@ -60,7 +61,7 @@ window.__ModuleLoader__.load({
         const active = ctx.sidebarRight.active();
         // Targets are fresh host objects: compare their occurrence and navigation
         // identity, not the wrapper. A pending view commit can explicitly wake us.
-        const next = [navigating, hints, entryHint, prefix, prefixShown, area, activePanel(), navigationScope, pending, notice, noticeCompact, noticeTone, noticeSeq, noticeLeaving,
+        const next = [splitsActive, navigating, hints, entryHint, prefix, prefixShown, area, activePanel(), navigationScope, pending, notice, noticeCompact, noticeTone, noticeSeq, noticeLeaving,
           config, raw, storageError, searchRequest, mounted(), active?.id, active?.kind, active?.contentId,
           ctx.sidebarRight.isExpanded(), target?.sessionId, target?.paneId, target?.host,
           target?.tabId, target?.occurrence, target?.navigationRevision];
@@ -95,7 +96,7 @@ window.__ModuleLoader__.load({
         clearHint();
         hintDelayTimer = setTimeout(() => {
           hintDelayTimer = undefined;
-          if (!alive || !navigating || prefix || hints) return;
+          if (!alive || !runtimeActive || !navigating || prefix || hints) return;
           entryHint = true; runHintTimer(HINT_VISIBLE_MS); publish();
         }, HINT_DELAY_MS);
       };
@@ -106,10 +107,10 @@ window.__ModuleLoader__.load({
         prefix = key; prefixShown = immediate;
         clearTimeout(prefixShowTimer); clearTimeout(prefixExpireTimer);
         if (!immediate) prefixShowTimer = setTimeout(() => {
-          if (alive && token === prefixToken && prefix) { prefixShown = true; publish(); }
+          if (alive && runtimeActive && token === prefixToken && prefix) { prefixShown = true; publish(); }
         }, HINT_DELAY_MS);
         prefixExpireTimer = setTimeout(() => {
-          if (alive && token === prefixToken && prefix) { prefix = ""; prefixShown = false; publish(); }
+          if (alive && runtimeActive && token === prefixToken && prefix) { prefix = ""; prefixShown = false; publish(); }
         }, PREFIX_TIMEOUT_MS);
       };
       const clearPrefixTimers = () => { prefixToken++; clearTimeout(prefixShowTimer); clearTimeout(prefixExpireTimer); };
@@ -151,17 +152,18 @@ window.__ModuleLoader__.load({
         if (compact) {
           noticeTimer = setTimeout(() => {
             noticeTimer = undefined;
-            if (!alive || !notice) return;
+            if (!alive || !runtimeActive || !notice) return;
             noticeLeaving = true; publish();
             noticeExitTimer = setTimeout(() => {
               noticeExitTimer = undefined;
-              if (!alive) return;
+              if (!alive || !runtimeActive) return;
               clearNotice(); publish();
             }, TOAST_EXIT_MS);
           }, TOAST_MS - TOAST_EXIT_MS);
         } else {
           noticeTimer = setTimeout(() => {
             noticeTimer = undefined;
+            if (!alive || !runtimeActive) return;
             clearNotice(); publish();
           }, NOTICE_MS);
         }
@@ -187,7 +189,7 @@ window.__ModuleLoader__.load({
         ? (scopeAnchor?.isConnected && scope.contains(scopeAnchor) ? scopeAnchor : scope)
         : anchor);
       const take = (token, infer = false, nativeWebviewTarget = null, hint = false) => {
-        if (!alive || !anchor || (token !== undefined && pending?.id !== token)) return;
+        if (!alive || !runtimeActive || !anchor || (token !== undefined && pending?.id !== token)) return;
         const context = navigationContext({ nativeWebviewTarget });
         if (["menu", "modal", "inactive", "composition"].includes(context.reason)) { cancelPending(); return; }
         if (infer) rememberArea(document.activeElement);
@@ -257,21 +259,21 @@ window.__ModuleLoader__.load({
       };
       const requestNavigation = (toolTarget, force = false, extra = {}) => {
         cancelPending();
-        if ((!toolTarget && !config.autoNavigate && !force) || !document.hasFocus()) return;
+        if (!runtimeActive || (!toolTarget && !config.autoNavigate && !force) || !document.hasFocus()) return;
         pending = { id: ++serial, session: mounted(), toolTarget, origin: document.activeElement, ...extra };
         // A timeout only abandons the request. It never takes focus or retries.
         pendingTimer = setTimeout(() => {
-          if (pending) { cancelPending(); tell(copy.stillLoading); }
+          if (alive && runtimeActive && pending) { cancelPending(); tell(copy.stillLoading); }
         }, 5000);
         publish();
       };
       const requestInput = (enter, toolTarget, extra = {}) => {
         cancelPending();
-        if (!document.hasFocus()) return;
+        if (!runtimeActive || !document.hasFocus()) return;
         const id = ++serial;
         pending = { id, session: mounted(), toolTarget, enter, origin: document.activeElement, ...extra };
         pendingTimer = setTimeout(() => {
-          if (pending?.id === id) { cancelPending(); tell(copy.inputLoading); }
+          if (alive && runtimeActive && pending?.id === id) { cancelPending(); tell(copy.inputLoading); }
         }, 5000);
         publish();
       };
@@ -283,15 +285,14 @@ window.__ModuleLoader__.load({
       const browserAddress = captured => [...document.querySelectorAll("[data-sidebar-right-tab] form input")]
         .find(el => inPaneTarget(captured, el) && isNavigationInput(el));
       const hiddenTab = '[hidden], [inert], [aria-hidden="true"]';
-      const hiddenSplit = '[data-sp-stowed], [data-sp-parked], [data-sp-covered], [data-sp-offscreen]';
       const visibleTabBodies = (sessionId, candidates) => {
         const byId = new Map(candidates.map(tab => [tab.tabId, tab]));
         const byTab = new Map();
         for (const el of document.querySelectorAll("[data-sidebar-right-tab], [data-dockkit-content]")) {
           const tabId = el.dataset.sidebarRightTab || el.dataset.dockkitContent;
           const tab = byId.get(tabId);
-          // Splits retains dismissed Peek bodies at full size. Only the modal path can use them.
-          if (!tab || !visible(el) || el.closest(`[role="tab"], [data-dockkit-strip], [data-dockkit-float-title], ${hiddenTab}, [data-sp-peek]`)) continue;
+          // Inactive tabs can still have visible titles and mounted, hidden bodies.
+          if (!tab || !visible(el) || el.closest(`[role="tab"], [data-dockkit-strip], [data-dockkit-float-title], ${hiddenTab}`)) continue;
           const ownerSession = ctx.sidebarRight.focusedTarget(el)?.sessionId
             ?? el.closest("[data-sidebar-right-session]")?.getAttribute("data-sidebar-right-session");
           if (ownerSession !== sessionId) continue;
@@ -301,43 +302,18 @@ window.__ModuleLoader__.load({
       };
       const hasFilesExplorer = container => !!container.querySelector("[data-files-page], [data-files-navigator], [data-files-state], [data-files-entry][data-files-path], [data-files-path][title], [data-files-root]");
       const isFilePreview = tab => tab?.contentId?.startsWith("dsh-resource://file/");
-      const addressTabAfterPeek = (sessionId, tabId) => {
-        // DSH can keep the dismissed float active after focus returns to Chat.
-        // Prefer Splits' active pane, then DockKit's highest remaining float.
-        for (const peek of document.querySelectorAll("[data-sp-peek][data-sp-stowed]")) {
-          if (peek.dataset.dockkitContent !== tabId) continue;
-          const panel = peek.closest("[data-sidebar-right-session]");
-          if (panel?.dataset.sidebarRightSession !== sessionId) continue;
-          const panes = [...panel.querySelectorAll('[data-dockkit-content][data-sp-pane]:not([data-sp-peek])')]
-            .filter(el => !el.closest(`${hiddenTab}, ${hiddenSplit}`) && visible(el));
-          const front = panes.find(el => el.hasAttribute("data-sp-active"))
-            ?? panes.sort((a, b) => Number(b.parentElement.style.order) - Number(a.parentElement.style.order))[0];
-          return front?.dataset.dockkitContent;
-        }
-        return tabId;
-      };
-      const resolveAddressTab = (input, peek) => {
+      const resolveAddressTab = input => {
         const sessionId = mounted();
         if (!sessionId || activePanel()) return;
         const open = tabs();
         const origin = input?.target instanceof Element ? input.target : document.activeElement;
-        if (peek) {
-          // Peek owns the command even while focus is settling. Never fall back to a split behind it.
-          if (peek.closest(`${hiddenTab}, ${hiddenSplit}`)) return;
-          const owner = ctx.sidebarRight.focusedTarget(peek);
-          if (owner?.sessionId !== sessionId || owner.tabId !== peek.dataset.dockkitContent) return;
-          const tab = open.find(tab => tab.tabId === owner.tabId);
-          if (isFilePreview(tab)) return { ...tab, el: peek, addressKind: "file", origin };
-          if (tab?.kind === "browser" || tab?.kind === "files") return { ...tab, el: peek, addressKind: tab.kind, origin };
-          return;
-        }
         const focused = ctx.sidebarRight.focusedTarget(origin);
         const focusedId = focused?.sessionId === sessionId ? focused.tabId : undefined;
         const activeId = ctx.sidebarRight.active()?.id;
         const rememberedRightId = !focusedId && !["conversation", "sidebar", "settings"].includes(area) && target?.sessionId === sessionId
           ? target.tabId
           : undefined;
-        const preferredId = addressTabAfterPeek(sessionId, focusedId ?? rememberedRightId ?? activeId);
+        const preferredId = focusedId ?? rememberedRightId ?? activeId;
         const current = open.find(tab => tab.tabId === preferredId);
         if (isFilePreview(current)) {
           const visibleFile = visibleTabBodies(sessionId, [current])[0];
@@ -427,7 +403,9 @@ window.__ModuleLoader__.load({
           document.removeEventListener("copy", onCopy, true);
         }
       };
-      const copyCurrentAddress = async tab => {
+      const copyCurrentAddress = async input => {
+        if (!alive || !runtimeActive) return;
+        const tab = resolveAddressTab(input);
         if (!tab) { tell(copy.noDocument, true, "warn"); return; }
         const isFile = tab.addressKind !== "browser";
         const address = tab.addressKind === "files"
@@ -437,7 +415,7 @@ window.__ModuleLoader__.load({
             : readBrowserUrl(tab.el);
         if (!address) { tell(isFile ? copy.noPath : copy.noUrl, true, "warn"); return; }
         const ok = await writeClipboard(address);
-        if (!alive) return;
+        if (!alive || !runtimeActive) return;
         if (ok) tell(isFile ? copy.copiedFile : formatCopiedUrlToast(address, copy), true, "success");
         else tell(copy.copyFailed, true, "warn");
       };
@@ -622,7 +600,7 @@ window.__ModuleLoader__.load({
       const legacyFullscreen = (opening = false) => [...document.querySelectorAll('[data-sidebar-right-panel="fullscreen"]')]
         .some(el => el.getAttribute("data-sidebar-right-session") === mounted() && (opening || visible(el)));
       const run = id => {
-        if (!alive) return;
+        if (!alive || !runtimeActive) return;
         // A command consumes the guide. Its asynchronous tab/session/focus
         // handoff stays quiet, because passive navigation never previews keys.
         try {
@@ -992,6 +970,11 @@ window.__ModuleLoader__.load({
           setMessage(storageError);
           setNativeMessage("");
         }, [copy]);
+        React.useEffect(() => {
+          if (!splitsActive) return;
+          setCandidate(undefined);
+          setNativeMessage("");
+        }, [splitsActive]);
         const capture = React.useRef(null), heldBinding = React.useRef(), recordingToken = React.useRef(0), nativeRevision = React.useRef();
         const preferencesLive = React.useRef(false), savingNative = React.useRef(false);
         React.useEffect(() => {
@@ -1090,22 +1073,25 @@ window.__ModuleLoader__.load({
           else { setExpected(raw); setDraft(structuredClone(config)); setMessage(copy.saved); }
         };
         const row = returnRow();
-        const state = !row ? copy.notRegistered : !row.binding ? "" : row.conflicts?.length ? copy.disabled : row.issue ? copy.unavailable : "";
+        const state = splitsActive ? "" : !row ? copy.notRegistered : !row.binding ? "" : row.conflicts?.length ? copy.disabled : row.issue ? copy.unavailable : "";
         const copyRow = copyUrlRow();
-        const copyState = !copyRow ? copy.notRegistered : !copyRow.binding ? "" : copyRow.conflicts?.length ? copy.disabled : copyRow.issue ? copy.unavailable : "";
+        const copyState = splitsActive ? "" : !copyRow ? copy.notRegistered : !copyRow.binding ? "" : copyRow.conflicts?.length ? copy.disabled : copyRow.issue ? copy.unavailable : "";
         const matchedPreset = row?.binding && RETURN_PRESETS.find(preset => sameBinding(row.binding, preset.binding))?.key;
-        const commandEscape = !row?.binding?.secondCode && row?.binding?.code === "Escape" && row.binding.modifiers?.length === 1 && ["meta", "primary"].includes(row.binding.modifiers[0]);
+        const commandEscape = !splitsActive && !row?.binding?.secondCode && row?.binding?.code === "Escape" && row.binding.modifiers?.length === 1 && ["meta", "primary"].includes(row.binding.modifiers[0]);
         const groups = Object.keys(copy.groups);
         // A user can begin editing before navigation to the settings page settles.
         return h("section", { className: "sc-preferences", "aria-label": copy.settings, onFocusCapture: cancelPending },
           h("div", { className: "sc-settings-body" },
+            splitsActive && h("div", { className: "sc-paused-banner", role: "status", "data-sc-splits-paused": "" },
+              h("span", { className: "sc-paused-dot", "aria-hidden": true }),
+              h("p", null, copy.splitsPaused)),
             h("section", { className: "sc-preference-section" },
               h("h3", null, copy.returnMode),
               h("p", null, copy.returnDescription),
               h("div", { className: "sc-native-row" },
-                h("span", { className: "sc-native-key", "data-sc-return": RETURN_ID }, row?.binding ? row.keys.join(" ") : copy.unbound),
-                RETURN_PRESETS.map(preset => h("button", { type: "button", key: preset.key, "aria-pressed": !recording && !candidate && matchedPreset === preset.key, onClick: () => selectPreset(preset), disabled: busy || !row }, preset.reset ? copy.defaultReturn : "⌃ Esc")),
-                h("button", { type: "button", "aria-pressed": recording || !!candidate || (!!row?.binding && !matchedPreset), onClick: start, disabled: busy || recording || !row }, copy.custom),
+                h("span", { className: "sc-native-key", "data-sc-return": RETURN_ID }, row?.binding ? row.keys.join(" ") : splitsActive ? copy.paused : copy.unbound),
+                RETURN_PRESETS.map(preset => h("button", { type: "button", key: preset.key, "aria-pressed": !splitsActive && !recording && !candidate && matchedPreset === preset.key, onClick: () => selectPreset(preset), disabled: busy || !row || splitsActive }, preset.reset ? copy.defaultReturn : "⌃ Esc")),
+                h("button", { type: "button", "aria-pressed": !splitsActive && (recording || !!candidate || (!!row?.binding && !matchedPreset)), onClick: start, disabled: busy || recording || !row || splitsActive }, copy.custom),
                 state && h("span", { className: "sc-muted" }, state)),
               commandEscape && h("p", { className: "sc-muted", "data-sc-system-note": "" },
                 copy.gameOverlay),
@@ -1120,7 +1106,7 @@ window.__ModuleLoader__.load({
               h("h3", null, copy.copyTitle),
               h("p", null, copy.copyDescription),
               h("div", { className: "sc-native-row" },
-                h("span", { className: "sc-native-key", "data-sc-copy-url": COPY_URL_ID }, copyRow?.binding ? copyRow.keys.join(" ") : copy.unbound),
+                h("span", { className: "sc-native-key", "data-sc-copy-url": COPY_URL_ID }, copyRow?.binding ? copyRow.keys.join(" ") : splitsActive ? copy.paused : copy.unbound),
                 copyState && h("span", { className: "sc-muted" }, copyState))),
             h("section", { className: "sc-preference-section" },
               h("h3", null, copy.activation),
@@ -1154,7 +1140,7 @@ window.__ModuleLoader__.load({
         const openState = React.useSyncExternalStore(subscribeSession, () => session?.getSnapshot().openState);
         const [committed, setCommitted] = React.useState();
         React.useEffect(() => {
-          if (!pending || pending.id !== token) return;
+          if (!runtimeActive || !pending || pending.id !== token) return;
           if (pending.awaitSessionChange) {
             if (mounted() && (pending.selectSession ? mounted() === pending.selectSession : mounted() !== pending.session)) {
               pending = { ...pending, session: mounted(), awaitSessionChange: false };
@@ -1232,6 +1218,7 @@ window.__ModuleLoader__.load({
           if (committed !== token) { setCommitted(token); return; }
           take(token);
         }, [token, sessionId, currentTab?.id, openState, state?.writable, state?.phase, state?.info?.state, committed, revision]);
+        if (!runtimeActive) return null;
         const available = returnUsable(returnRow());
         const items = COMMANDS.filter(c => {
           const key = config.bindings[c.id];
@@ -1312,22 +1299,11 @@ window.__ModuleLoader__.load({
         const style = document.createElement("style"); style.dataset.shortcutter = ""; style.textContent = STYLE; document.head.append(style);
         return () => style.remove();
       }, "shortcutter.style");
-      ctx.effect(() => ctx.slots.inject("shell.overlay", () => ctx.slots.register({ name: "shell.overlay", id: "shortcutter", order: 999 }, Panel)), "shortcutter.overlay");
       ctx.effect(() => ctx.slots.inject("plugins.bundle.config", () => ctx.slots.register({
         name: "plugins.bundle.config", key: "dsh-shortcutter"
       }, Preferences)), "shortcutter.settings");
-      ctx.effect(() => {
-        const command = {
-          id: RETURN_ID, label: () => copy.nativeReturn, aliases: [],
-          defaults: { "desktop:macos": DEFAULT_RETURN_BINDING },
-          regions: ["page", "editable", "terminal"], modals: ["settings"],
-          resolve: input => {
-            const nativeWebviewTarget = input?.source === "webview" ? input.target : null;
-            return ["menu", "modal", "inactive", "composition"].includes(navigationContext({ nativeWebviewTarget }).reason)
-              ? { status: "blocked", reason: "modal" }
-              : { status: "handled", run: () => take(undefined, true, nativeWebviewTarget, true) };
-          }
-        };
+
+      const registerShortcut = command => {
         try { return ctx.shortcuts.register(command); }
         catch {
           // Another plugin may have claimed the default. Keep a visible entry and
@@ -1335,313 +1311,481 @@ window.__ModuleLoader__.load({
           try { return ctx.shortcuts.register({ ...command, defaults: {} }); }
           catch { return () => {}; }
         }
-      }, "shortcutter.return");
-      ctx.effect(() => {
-        const command = {
+      };
+
+      const stopRuntime = () => {
+        if (!stopRuntimeEffects) return;
+        const cleanup = stopRuntimeEffects;
+        stopRuntimeEffects = null;
+        runtimeActive = false;
+        const activeEl = document.activeElement;
+        const hadOwnFocus = own(activeEl);
+        const restoreTarget = hadOwnFocus && visible(returnElement) ? returnElement : null;
+        returnElement = undefined;
+        stopRecording();
+        clearTimeout(pendingTimer); pendingTimer = undefined; pending = undefined;
+        clearTimeout(resetTimer); resetTimer = undefined;
+        clearTimeout(submitTimer); submitTimer = undefined;
+        clearNotice(); clearHint(); clearPrefixTimers();
+        prefix = ""; prefixShown = false; hints = false;
+        navigating = false; navigationScope = null; manualNavigation = false;
+        handledEscape = false; altGraph = false;
+        firstNavigation = true; seenSession = false;
+        if (searchRequest) {
+          searchRequest = undefined;
+          searchDialog?.close?.();
+          searchDialog = undefined;
+        }
+        cleanup();
+        if (restoreTarget && visible(restoreTarget) && restoreTarget !== document.body) {
+          restoreTarget.focus({ preventScroll: true });
+        }
+        if (hadOwnFocus && document.activeElement === activeEl && activeEl instanceof HTMLElement && activeEl !== document.body) {
+          activeEl.blur();
+        }
+        anchor = scopeAnchor = root = layer = undefined;
+      };
+
+      const startRuntime = () => {
+        if (!alive || splitsActive || stopRuntimeEffects) return;
+        runtimeActive = true;
+        // Re-sync local config in case another window modified it while paused.
+        try {
+          const latest = localStorage.getItem(STORAGE_KEY);
+          if (latest !== raw) {
+            raw = latest;
+            const loaded = readConfig(raw, copy);
+            if (loaded.config) { config = loaded.config; storageError = loaded.notice || ""; }
+            else storageError = loaded.error;
+          }
+        } catch {}
+        const disposers = [];
+        const add = fn => { if (typeof fn === "function") disposers.push(fn); };
+
+        // shortcutter.overlay
+        add(ctx.slots.inject("shell.overlay", () => ctx.slots.register({ name: "shell.overlay", id: "shortcutter", order: 999 }, Panel)));
+
+        // shortcutter.return
+        add(registerShortcut({
+          id: RETURN_ID, label: () => copy.nativeReturn, aliases: [],
+          defaults: { "desktop:macos": DEFAULT_RETURN_BINDING },
+          regions: ["page", "editable", "terminal"], modals: ["settings"],
+          resolve: input => {
+            if (!alive || !runtimeActive) return { status: "blocked", reason: "modal" };
+            const nativeWebviewTarget = input?.source === "webview" ? input.target : null;
+            return ["menu", "modal", "inactive", "composition"].includes(navigationContext({ nativeWebviewTarget }).reason)
+              ? { status: "blocked", reason: "modal" }
+              : { status: "handled", run: () => take(undefined, true, nativeWebviewTarget, true) };
+          }
+        }));
+
+        // shortcutter.copy-url
+        add(registerShortcut({
           id: COPY_URL_ID, label: () => copy.nativeCopy,
           aliases: ["copy url", "copy browser url", "copy file path", "复制网址", "复制浏览器网址", "复制文件路径"],
           defaults: { "desktop:macos": DEFAULT_COPY_URL_BINDING },
-          regions: ["page", "editable", "terminal"], modals: ["other"],
+          regions: ["page", "editable", "terminal"], modals: [],
           resolve: input => {
+            if (!alive || !runtimeActive) return { status: "blocked", reason: "modal" };
             const nativeWebviewTarget = input?.source === "webview" ? input.target : null;
-            const { reason, scope, modals } = navigationContext({ nativeWebviewTarget });
-            const blocked = { status: "blocked", reason: "modal" };
-            if (scope || ["menu", "inactive", "composition"].includes(reason)) return blocked;
-            // DSH labels unnamed dialogs "other". Only a sole Splits Peek tool can opt in.
-            let peek;
-            if (reason === "modal" || input?.modal) {
-              if (modals.length !== 1 || (input?.modal && input.modal !== "other")) return blocked;
-              peek = modals[0];
-              if (!peek.matches('[role="dialog"][data-sp-peek][data-dockkit-content]')) return blocked;
-            }
-            const tab = resolveAddressTab(input, peek);
-            if (peek && !tab) return blocked;
-            return { status: "handled", run: () => { void copyCurrentAddress(tab); } };
+            const context = navigationContext({ nativeWebviewTarget });
+            return context.scope || ["menu", "modal", "inactive", "composition"].includes(context.reason)
+              ? { status: "blocked", reason: "modal" }
+              : { status: "handled", run: () => { void copyCurrentAddress(input); } };
           }
-        };
-        try { return ctx.shortcuts.register(command); }
-        catch {
-          try { return ctx.shortcuts.register({ ...command, defaults: {} }); }
-          catch { return () => {}; }
-        }
-      }, "shortcutter.copy-url");
-      ctx.effect(() => ctx.shortcuts.observeFixedInput(input => {
-        if (input.type === "reset") {
-          // The host also resets on pointerdown/focusin. Let our own controls
-          // finish those events, so the menu stays mounted until their click.
-          const reset = ++inputReset;
-          clearTimeout(resetTimer);
-          resetTimer = setTimeout(() => {
-            if (alive && reset === inputReset && (prefix || hints)) { prefix = ""; hints = false; publish(); }
-          }, 0);
-          return;
-        }
-        const { gesture: g, context: c } = input;
-        if (handledEscape && g.code === "Escape") { handledEscape = false; return; }
-        // Any real key during the pause after an explicit return means the user
-        // already knows what to press: keep that sequence quiet.
-        if (hintDelayTimer !== undefined && !/^(Shift|Control|Meta|Alt)/.test(g.code)) clearHint();
-        if (c.target !== anchor && !own(c.target) && !g.meta && !g.control && !g.alt && !/^(Shift|Control|Meta|Alt)/.test(g.code)) {
-          firstNavigation = false;
-          if (pending) cancelPending();
-        }
-        // macOS Chinese IMEs report keyCode 229 (or leave host composition guards
-        // set) on non-input surfaces while preserving physical event.code. Yield
-        // to IME composition only inside actual editable/embedded targets.
-        if (g.defaultPrevented || g.repeat || g.control || g.meta || g.alt || altGraph) return;
-        const inEditableOrContent = isNavigationInput(c.target) || isNavigationContent(c.target);
-        if (inEditableOrContent && g.composing) return;
-        if (g.code === "Escape") {
-          if (!g.shift) handleEscape(c.target, { prevent: () => input.consume(), stop: () => {} });
-          return;
-        }
-        if (!navigating && inEditableOrContent) return;
-        const context = navigationObserver?.refresh() || navigationContext();
-        if (context.reason === "modal" && context.sidebarDrawer?.contains(c.target)
-          && c.target === context.active && (config.autoNavigate || manualNavigation)
-          && !inEditableOrContent && !nativeNavigationKey(c.target, g.code)) {
-          // A drawer owns its keys. Only the user's sidebar toggle can close it here.
-          const key = tokenFromGesture(g), binding = config.bindings.sidebar;
-          if (key && binding === (prefix ? `${prefix} ${key}` : key)) {
-            input.consume(); clearPrefixTimers(); run("sidebar");
-          } else if (key && binding.startsWith(key + " ")) {
-            input.consume(); enterPrefix(key, false);
-          } else if (prefix) { prefix = ""; clearPrefixTimers(); }
-          return;
-        }
-        if (["menu", "modal", "inactive", "composition"].includes(context.reason)) return;
-        if (!context.navigating || c.target !== document.activeElement || nativeNavigationKey(c.target, g.code)) return;
-        const result = resolveSequence(config.bindings, prefix, tokenFromGesture(g));
-        if (!result.consume) return;
-        // g opens its menu at once only when help was already on screen.
-        const helpVisible = hints || entryHint || (!!prefix && prefixShown);
-        inputReset++; input.consume(); clearHint();
-        if (result.prefix) enterPrefix(result.prefix, helpVisible);
-        else { prefix = ""; clearPrefixTimers(); }
-        hints = result.toggleHints ? !hints : false;
-        if (result.command) run(result.command);
-        else if (result.tabIndex !== undefined) run(`tab:${result.tabIndex}`);
-        publish();
-      }), "shortcutter.local-keys");
-      ctx.effect(() => {
-        let mountedSession;
-        const changed = () => {
-          const id = mounted();
-          if (!id && activePanel()) {
-            mountedSession = undefined;
-            if (!seenSession) { seenSession = true; area = "conversation"; target = undefined; requestNavigation(); }
+        }));
+
+        // shortcutter.local-keys
+        add(ctx.shortcuts.observeFixedInput(input => {
+          if (!alive || !runtimeActive) return;
+          if (input.type === "reset") {
+            // The host also resets on pointerdown/focusin. Let our own controls
+            // finish those events, so the menu stays mounted until their click.
+            const reset = ++inputReset;
+            clearTimeout(resetTimer);
+            resetTimer = setTimeout(() => {
+              if (alive && runtimeActive && reset === inputReset && (prefix || hints)) { prefix = ""; hints = false; publish(); }
+            }, 0);
             return;
           }
-          if (seenSession && id === mountedSession) return;
-          seenSession = true; mountedSession = id;
-          if (id) sessionHistory = [id, ...sessionHistory.filter(item => item !== id)].slice(0, 100);
-          if (pending?.selectSession && !id) return;
-          if (pending?.selectSession === id && id) {
-            pending = { ...pending, session: id, awaitSessionChange: false };
-            area = "conversation"; target = undefined; publish();
-          } else if (pending?.enter === "conversation" && id) {
-            pending = { ...pending, session: id, awaitSessionChange: false };
-            area = "conversation"; target = undefined;
-            publish();
-          } else if (!pending?.toolTarget || pending.session !== id) {
-            area = "conversation"; target = undefined;
-            requestNavigation();
-          }
-        };
-        const off = ctx.sidebarRight.mounted.subscribe(changed); changed();
-        return off;
-      }, "shortcutter.session");
-      ctx.effect(() => {
-        if (!ctx.layout.panelInfo?.subscribe) return () => {};
-        let lastPanel = activePanel();
-        return ctx.layout.panelInfo.subscribe(() => {
-          const panel = activePanel();
-          if (panel === lastPanel) return;
-          lastPanel = panel;
-          area = "conversation"; target = undefined;
-          if (!pending?.enter && !pending?.selectSession) requestNavigation();
-          publish();
-        });
-      }, "shortcutter.panel");
-      ctx.effect(() => {
-        let timer, disposed = false, inventory;
-        const read = () => {
-          if (disposed) return;
-          const nextInventory = ctx.sidebarRight.openTabs.getSnapshot();
-          if (inventory !== nextInventory) {
-            inventory = nextInventory; toolHistory.reconcile(inventory);
-          }
-          rememberActiveTool();
-          if (!pending && !navigationContext().scope) rememberArea(document.activeElement);
-          // Also lets a pending tool handoff observe its committed host pane.
-          publish(!!pending);
-        };
-        const schedule = () => { clearTimeout(timer); timer = setTimeout(read, 0); };
-        const markers = '[data-dockkit-tab], [data-dockkit-pane], [data-dockkit-float], [data-sidebar-right-tab]';
-        const observer = new MutationObserver(records => {
-          if (records.some(record => !own(record.target) && (record.type === "attributes"
-            || pending?.toolTarget || [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element
-              && (node.matches(markers) || node.querySelector(markers)))))) schedule();
-        });
-        observer.observe(document.body, { subtree: true, childList: true, attributes: true,
-          attributeFilter: ["aria-selected", "data-dockkit-pane-active", "data-dockkit-float-active", "data-sidebar-right-open", "data-sidebar-right-tab"] });
-        const focused = event => {
-          const captured = ctx.sidebarRight.focusedTarget(event.target);
-          if (captured) toolHistory.remember(captured.sessionId, captured.tabId, tabs());
-          if (pending?.toolTarget && !own(event.target) && event.target !== pending.origin
-            && event.target !== document.body && captured?.tabId !== pending.toolTarget.tabId) cancelPending();
-          schedule();
-        };
-        const off = ctx.sidebarRight.openTabs.subscribe(schedule);
-        const clicked = event => {
-          if (pending || event.target.closest?.('[data-sidebar-right-session]')) schedule();
-        };
-        document.addEventListener("focusin", focused, true);
-        document.addEventListener("click", clicked, true);
-        read();
-        return () => { disposed = true; clearTimeout(timer); observer.disconnect(); off();
-          document.removeEventListener("focusin", focused, true); document.removeEventListener("click", clicked, true); };
-      }, "shortcutter.tool-history");
-      ctx.effect(() => {
-        navigationObserver = observeNavigationContext(document, {
-          read: navigationContext,
-          ignore: own,
-          changed: next => {
-            if (own(next.active)) inputReset++;
-            if (["input", "content"].includes(next.reason)) manualNavigation = false;
-            if (!next.scope && !pending) rememberArea(next.active);
-            if (!next.navigating || navigationScope !== next.scope) {
-              prefix = ""; hints = false;
-              // An explicit WebView return may briefly leave the outer document
-              // inactive while its anchor already owns DOM focus. A real blur,
-              // hidden document, input or overlay still cancels the entry hint.
-              if (next.reason !== "inactive" || document.hidden || navigationScope !== next.scope) clearHint();
-            }
-            navigationScope = next.scope;
-            navigating = next.navigating;
-            publish();
-          }
-        });
-        const pointer = event => {
-          if (own(event.target)) { inputReset++; return; }
-          firstNavigation = false;
-          // Mouse use elsewhere is not a request for keyboard help: cancel a
-          // scheduled preview and put away a visible one.
-          cancelPending(); prefix = ""; hints = false; clearHint();
-          const context = navigationContext();
-          if (!context.scope && !["menu", "modal"].includes(context.reason)) {
-            rememberArea(event.target);
-            if (columns().right?.contains(event.target) && !ctx.sidebarRight.focusedTarget(event.target)) {
-              area = ctx.sidebarRight.active()?.kind || "right";
-              target = ctx.sidebarRight.commandTarget(null);
-            }
-          }
-          publish();
-        };
-        // Runs on body bubble: after React/Lexical local popups (#root), before
-        // SettingsRoot's document Escape close and DSH's window stop-shortcut.
-        const bodyEscape = event => {
-          if ((event.key !== "Escape" && event.code !== "Escape") || event.defaultPrevented
-            || event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || altGraph) return;
-          const targetEl = event.composedPath?.().find(node => node instanceof Element) || event.target;
-          if ((isNavigationInput(targetEl) || isNavigationContent(targetEl)) && (event.isComposing || event.keyCode === 229)) return;
-          if (hintDelayTimer !== undefined) clearHint();
-          if (targetEl !== anchor && !own(targetEl)) {
+          const { gesture: g, context: c } = input;
+          if (handledEscape && g.code === "Escape") { handledEscape = false; return; }
+          // Any real key during the pause after an explicit return means the user
+          // already knows what to press: keep that sequence quiet.
+          if (hintDelayTimer !== undefined && !/^(Shift|Control|Meta|Alt)/.test(g.code)) clearHint();
+          if (c.target !== anchor && !own(c.target) && !g.meta && !g.control && !g.alt && !/^(Shift|Control|Meta|Alt)/.test(g.code)) {
             firstNavigation = false;
             if (pending) cancelPending();
           }
-          if (handleEscape(targetEl, { prevent: () => event.preventDefault(), stop: () => event.stopPropagation() })) {
-            handledEscape = true;
-            queueMicrotask(() => { handledEscape = false; });
+          // macOS Chinese IMEs report keyCode 229 (or leave host composition guards
+          // set) on non-input surfaces while preserving physical event.code. Yield
+          // to IME composition only inside actual editable/embedded targets.
+          if (g.defaultPrevented || g.repeat || g.control || g.meta || g.alt || altGraph) return;
+          const inEditableOrContent = isNavigationInput(c.target) || isNavigationContent(c.target);
+          if (inEditableOrContent && g.composing) return;
+          if (g.code === "Escape") {
+            if (!g.shift) handleEscape(c.target, { prevent: () => input.consume(), stop: () => {} });
+            return;
           }
-        };
-        const modalEscape = event => {
-          if ((event.key !== "Escape" && event.code !== "Escape") || (event.target !== document && event.target !== document.documentElement)) return;
-          const context = navigationObserver.refresh();
-          if (!context.scope || !context.navigating || (!prefix && !hints && !entryHint)
-            || event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || altGraph) return;
-          event.preventDefault(); event.stopPropagation();
-          inputReset++; prefix = ""; hints = false; clearHint(); clearPrefixTimers(); publish();
-        };
-        const trackModifier = event => { altGraph = !!event.getModifierState?.("AltGraph"); };
-        const guardCompositionReset = event => {
-          if (own(event.target) || (event.type === "compositionend" && navigating)) {
-            queueMicrotask(() => { if (alive) inputReset++; });
+          if (!navigating && inEditableOrContent) return;
+          const context = navigationObserver?.refresh() || navigationContext();
+          if (context.reason === "modal" && context.sidebarDrawer?.contains(c.target)
+            && c.target === context.active && (config.autoNavigate || manualNavigation)
+            && !inEditableOrContent && !nativeNavigationKey(c.target, g.code)) {
+            // A drawer owns its keys. Only the user's sidebar toggle can close it here.
+            const key = tokenFromGesture(g), binding = config.bindings.sidebar;
+            if (key && binding === (prefix ? `${prefix} ${key}` : key)) {
+              input.consume(); clearPrefixTimers(); run("sidebar");
+            } else if (key && binding.startsWith(key + " ")) {
+              input.consume(); enterPrefix(key, false);
+            } else if (prefix) { prefix = ""; clearPrefixTimers(); }
+            return;
           }
-        };
-        // The initial activation retains the existing one-shot handoff. Later
-        // activation only observes the focused control; it never moves focus.
-        const activate = () => { if (firstNavigation) requestNavigation(); else navigationObserver.refresh(); };
-        const blur = () => {
-          altGraph = false;
-          cancelPending(); prefix = ""; hints = false; clearHint(); navigating = false; publish();
-        };
-        const storage = event => {
-          if (event.key !== STORAGE_KEY || event.storageArea !== localStorage) return;
-          raw = event.newValue;
-          const loaded = readConfig(raw, copy);
-          if (loaded.config) { config = loaded.config; storageError = loaded.notice || ""; }
-          else storageError = loaded.error;
-          prefix = ""; hints = false; clearHint(); cancelPending(); navigationObserver.refresh(); publish();
-        };
-        const submitted = event => {
-          const form = event.target;
-          if (!(form instanceof HTMLFormElement) || !config.autoNavigate) return;
-          const pane = form.closest("[data-dockkit-pane]");
-          const captured = pane && ctx.sidebarRight.focusedTarget(form);
-          if (!pane || !captured || tabs().find(t => t.tabId === captured.tabId)?.kind !== "browser") return;
-          if (!form.contains(document.activeElement)) return;
-          setTimeout(() => {
-            if (!alive || !config.autoNavigate || !pane.isConnected) return;
-            if (pane.querySelector('[role="alert"]') || !form.contains(document.activeElement)) return;
-            if (ctx.sidebarRight.active()?.id !== captured.tabId) return;
-            take(undefined, true);
-          }, 0);
-        };
-        document.addEventListener("keydown", trackModifier, true);
-        document.addEventListener("keyup", trackModifier, true);
-        document.addEventListener("compositionstart", guardCompositionReset, true);
-        document.addEventListener("compositionend", guardCompositionReset, true);
-        document.addEventListener("submit", submitted);
-        document.body.addEventListener("keydown", bodyEscape);
-        document.addEventListener("keydown", modalEscape, true);
-        document.addEventListener("pointerdown", pointer, true);
-        const stopHeaderNavigation = observeToolHeaderNavigation(document, {
-          enabled: () => config.autoNavigate,
-          blocked: () => {
+          if (["menu", "modal", "inactive", "composition"].includes(context.reason)) return;
+          if (!context.navigating || c.target !== document.activeElement || nativeNavigationKey(c.target, g.code)) return;
+          const result = resolveSequence(config.bindings, prefix, tokenFromGesture(g));
+          if (!result.consume) return;
+          // g opens its menu at once only when help was already on screen.
+          const helpVisible = hints || entryHint || (!!prefix && prefixShown);
+          inputReset++; input.consume(); clearHint();
+          if (result.prefix) enterPrefix(result.prefix, helpVisible);
+          else { prefix = ""; clearPrefixTimers(); }
+          hints = result.toggleHints ? !hints : false;
+          if (result.command) run(result.command);
+          else if (result.tabIndex !== undefined) run(`tab:${result.tabIndex}`);
+          publish();
+        }));
+
+        // shortcutter.session
+        {
+          let mountedSession;
+          const changed = () => {
+            if (!alive || !runtimeActive) return;
+            const id = mounted();
+            if (!id && activePanel()) {
+              mountedSession = undefined;
+              if (!seenSession) { seenSession = true; area = "conversation"; target = undefined; requestNavigation(); }
+              return;
+            }
+            if (seenSession && id === mountedSession) return;
+            seenSession = true; mountedSession = id;
+            if (id) sessionHistory = [id, ...sessionHistory.filter(item => item !== id)].slice(0, 100);
+            if (pending?.selectSession && !id) return;
+            if (pending?.selectSession === id && id) {
+              pending = { ...pending, session: id, awaitSessionChange: false };
+              area = "conversation"; target = undefined; publish();
+            } else if (pending?.enter === "conversation" && id) {
+              pending = { ...pending, session: id, awaitSessionChange: false };
+              area = "conversation"; target = undefined;
+              publish();
+            } else if (!pending?.toolTarget || pending.session !== id) {
+              area = "conversation"; target = undefined;
+              requestNavigation();
+            }
+          };
+          add(ctx.sidebarRight.mounted.subscribe(changed));
+          changed();
+        }
+
+        // shortcutter.panel
+        if (ctx.layout.panelInfo?.subscribe) {
+          let lastPanel = activePanel();
+          add(ctx.layout.panelInfo.subscribe(() => {
+            if (!alive || !runtimeActive) return;
+            const panel = activePanel();
+            if (panel === lastPanel) return;
+            lastPanel = panel;
+            area = "conversation"; target = undefined;
+            if (!pending?.enter && !pending?.selectSession) requestNavigation();
+            publish();
+          }));
+        }
+
+        // shortcutter.tool-history
+        {
+          let timer, disposed = false, inventory;
+          const read = () => {
+            if (disposed || !alive || !runtimeActive) return;
+            const nextInventory = ctx.sidebarRight.openTabs.getSnapshot();
+            if (inventory !== nextInventory) {
+              inventory = nextInventory; toolHistory.reconcile(inventory);
+            }
+            rememberActiveTool();
+            if (!pending && !navigationContext().scope) rememberArea(document.activeElement);
+            // Also lets a pending tool handoff observe its committed host pane.
+            publish(!!pending);
+          };
+          const schedule = () => { clearTimeout(timer); timer = setTimeout(read, 0); };
+          const markers = '[data-dockkit-tab], [data-dockkit-pane], [data-dockkit-float], [data-sidebar-right-tab]';
+          const observer = new MutationObserver(records => {
+            if (records.some(record => !own(record.target) && (record.type === "attributes"
+              || pending?.toolTarget || [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element
+                && (node.matches(markers) || node.querySelector(markers)))))) schedule();
+          });
+          observer.observe(document.body, { subtree: true, childList: true, attributes: true,
+            attributeFilter: ["aria-selected", "data-dockkit-pane-active", "data-dockkit-float-active", "data-sidebar-right-open", "data-sidebar-right-tab"] });
+          const focused = event => {
+            const captured = ctx.sidebarRight.focusedTarget(event.target);
+            if (captured) toolHistory.remember(captured.sessionId, captured.tabId, tabs());
+            if (pending?.toolTarget && !own(event.target) && event.target !== pending.origin
+              && event.target !== document.body && captured?.tabId !== pending.toolTarget.tabId) cancelPending();
+            schedule();
+          };
+          const off = ctx.sidebarRight.openTabs.subscribe(schedule);
+          const clicked = event => {
+            if (pending || event.target.closest?.('[data-sidebar-right-session]')) schedule();
+          };
+          document.addEventListener("focusin", focused, true);
+          document.addEventListener("click", clicked, true);
+          read();
+          add(() => {
+            disposed = true; clearTimeout(timer); observer.disconnect(); off();
+            document.removeEventListener("focusin", focused, true); document.removeEventListener("click", clicked, true);
+          });
+        }
+
+        // shortcutter.lifecycle
+        {
+          navigationObserver = observeNavigationContext(document, {
+            read: navigationContext,
+            ignore: own,
+            changed: next => {
+              if (!alive || !runtimeActive) return;
+              if (own(next.active)) inputReset++;
+              if (["input", "content"].includes(next.reason)) manualNavigation = false;
+              if (!next.scope && !pending) rememberArea(next.active);
+              if (!next.navigating || navigationScope !== next.scope) {
+                prefix = ""; hints = false;
+                // An explicit WebView return may briefly leave the outer document
+                // inactive while its anchor already owns DOM focus. A real blur,
+                // hidden document, input or overlay still cancels the entry hint.
+                if (next.reason !== "inactive" || document.hidden || navigationScope !== next.scope) clearHint();
+              }
+              navigationScope = next.scope;
+              navigating = next.navigating;
+              publish();
+            }
+          });
+          const pointer = event => {
+            if (own(event.target)) { inputReset++; return; }
+            firstNavigation = false;
+            // Mouse use elsewhere is not a request for keyboard help: cancel a
+            // scheduled preview and put away a visible one.
+            cancelPending(); prefix = ""; hints = false; clearHint();
+            const context = navigationContext();
+            if (!context.scope && !["menu", "modal"].includes(context.reason)) {
+              rememberArea(event.target);
+              if (columns().right?.contains(event.target) && !ctx.sidebarRight.focusedTarget(event.target)) {
+                area = ctx.sidebarRight.active()?.kind || "right";
+                target = ctx.sidebarRight.commandTarget(null);
+              }
+            }
+            publish();
+          };
+          // Runs on body bubble: after React/Lexical local popups (#root), before
+          // SettingsRoot's document Escape close and DSH's window stop-shortcut.
+          const bodyEscape = event => {
+            if ((event.key !== "Escape" && event.code !== "Escape") || event.defaultPrevented
+              || event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || altGraph) return;
+            const targetEl = event.composedPath?.().find(node => node instanceof Element) || event.target;
+            if ((isNavigationInput(targetEl) || isNavigationContent(targetEl)) && (event.isComposing || event.keyCode === 229)) return;
+            if (hintDelayTimer !== undefined) clearHint();
+            if (targetEl !== anchor && !own(targetEl)) {
+              firstNavigation = false;
+              if (pending) cancelPending();
+            }
+            if (handleEscape(targetEl, { prevent: () => event.preventDefault(), stop: () => event.stopPropagation() })) {
+              handledEscape = true;
+              queueMicrotask(() => { handledEscape = false; });
+            }
+          };
+          const modalEscape = event => {
+            if ((event.key !== "Escape" && event.code !== "Escape") || (event.target !== document && event.target !== document.documentElement)) return;
             const context = navigationObserver.refresh();
-            return !!context.scope || ["menu", "modal", "inactive", "composition"].includes(context.reason);
-          },
-          headerFor: element => {
-            const captured = ctx.sidebarRight.focusedTarget(element);
-            return captured && navigationToolHeader(element, { sessionId: mounted(), kind: tabs().find(tab => tab.tabId === captured.tabId)?.kind });
-          },
-          capture: element => ctx.sidebarRight.focusedTarget(element),
-          current: captured => !!captured.tabId && ctx.sidebarRight.active()?.id === captured.tabId && ctx.sidebarRight.isTargetCurrent(captured),
-          navigate: captured => {
-            target = captured;
-            area = tabs().find(tab => tab.tabId === captured.tabId)?.kind || "right";
-            toolHistory.remember(captured.sessionId, captured.tabId, tabs());
-            requestNavigation(captured);
+            if (!context.scope || !context.navigating || (!prefix && !hints && !entryHint)
+              || event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || altGraph) return;
+            event.preventDefault(); event.stopPropagation();
+            inputReset++; prefix = ""; hints = false; clearHint(); clearPrefixTimers(); publish();
+          };
+          const trackModifier = event => { altGraph = !!event.getModifierState?.("AltGraph"); };
+          const guardCompositionReset = event => {
+            if (own(event.target) || (event.type === "compositionend" && navigating)) {
+              queueMicrotask(() => { if (alive && runtimeActive) inputReset++; });
+            }
+          };
+          // The initial activation retains the existing one-shot handoff. Later
+          // activation only observes the focused control; it never moves focus.
+          const activate = () => { if (firstNavigation) requestNavigation(); else navigationObserver.refresh(); };
+          const blur = () => {
+            altGraph = false;
+            cancelPending(); prefix = ""; hints = false; clearHint(); navigating = false; publish();
+          };
+          const storage = event => {
+            if (event.key !== STORAGE_KEY || event.storageArea !== localStorage) return;
+            raw = event.newValue;
+            const loaded = readConfig(raw, copy);
+            if (loaded.config) { config = loaded.config; storageError = loaded.notice || ""; }
+            else storageError = loaded.error;
+            prefix = ""; hints = false; clearHint(); cancelPending(); navigationObserver.refresh(); publish();
+          };
+          const submitted = event => {
+            const form = event.target;
+            if (!(form instanceof HTMLFormElement) || !config.autoNavigate) return;
+            const pane = form.closest("[data-dockkit-pane]");
+            const captured = pane && ctx.sidebarRight.focusedTarget(form);
+            if (!pane || !captured || tabs().find(t => t.tabId === captured.tabId)?.kind !== "browser") return;
+            if (!form.contains(document.activeElement)) return;
+            clearTimeout(submitTimer);
+            submitTimer = setTimeout(() => {
+              submitTimer = undefined;
+              if (!alive || !runtimeActive || !config.autoNavigate || !pane.isConnected) return;
+              if (pane.querySelector('[role="alert"]') || !form.contains(document.activeElement)) return;
+              if (ctx.sidebarRight.active()?.id !== captured.tabId) return;
+              take(undefined, true);
+            }, 0);
+          };
+          document.addEventListener("keydown", trackModifier, true);
+          document.addEventListener("keyup", trackModifier, true);
+          document.addEventListener("compositionstart", guardCompositionReset, true);
+          document.addEventListener("compositionend", guardCompositionReset, true);
+          document.addEventListener("submit", submitted);
+          document.body.addEventListener("keydown", bodyEscape);
+          document.addEventListener("keydown", modalEscape, true);
+          document.addEventListener("pointerdown", pointer, true);
+          const stopHeaderNavigation = observeToolHeaderNavigation(document, {
+            enabled: () => config.autoNavigate,
+            blocked: () => {
+              const context = navigationObserver.refresh();
+              return !!context.scope || ["menu", "modal", "inactive", "composition"].includes(context.reason);
+            },
+            headerFor: element => {
+              const captured = ctx.sidebarRight.focusedTarget(element);
+              return captured && navigationToolHeader(element, { sessionId: mounted(), kind: tabs().find(tab => tab.tabId === captured.tabId)?.kind });
+            },
+            capture: element => ctx.sidebarRight.focusedTarget(element),
+            current: captured => !!captured.tabId && ctx.sidebarRight.active()?.id === captured.tabId && ctx.sidebarRight.isTargetCurrent(captured),
+            navigate: captured => {
+              target = captured;
+              area = tabs().find(tab => tab.tabId === captured.tabId)?.kind || "right";
+              toolHistory.remember(captured.sessionId, captured.tabId, tabs());
+              requestNavigation(captured);
+            }
+          });
+          window.addEventListener("focus", activate);
+          window.addEventListener("blur", blur);
+          window.addEventListener("storage", storage);
+          add(() => {
+            stopHeaderNavigation();
+            navigationObserver?.dispose();
+            navigationObserver = undefined;
+            document.removeEventListener("keydown", trackModifier, true);
+            document.removeEventListener("keyup", trackModifier, true);
+            document.removeEventListener("compositionstart", guardCompositionReset, true);
+            document.removeEventListener("compositionend", guardCompositionReset, true);
+            document.removeEventListener("submit", submitted);
+            document.body.removeEventListener("keydown", bodyEscape);
+            document.removeEventListener("keydown", modalEscape, true);
+            document.removeEventListener("pointerdown", pointer, true);
+            window.removeEventListener("focus", activate);
+            window.removeEventListener("blur", blur);
+            window.removeEventListener("storage", storage);
+          });
+        }
+
+        stopRuntimeEffects = () => {
+          for (let i = disposers.length - 1; i >= 0; i--) disposers[i]();
+        };
+      };
+
+      const isSplitsSlotEntry = entry => entry?.options?.id === "dsh-splits" || entry?.id === "dsh-splits";
+      const hasSplitsSlot = () => Boolean(ctx.slots.entriesOfSlot("shell.overlay")?.some(isSplitsSlotEntry));
+      const hasSplitsDom = () => Boolean(document.querySelector("[data-dsh-splits]"));
+      const detectSplits = () => hasSplitsSlot() || hasSplitsDom();
+
+      ctx.effect(() => {
+        const setSplitsActive = next => {
+          const active = Boolean(next);
+          if (!alive || active === splitsActive) return;
+          splitsActive = active;
+          if (splitsActive) stopRuntime();
+          else startRuntime();
+          publish(true);
+        };
+
+        const onSplitsState = event => {
+          if (!alive) return;
+          const active = event?.detail?.active;
+          if (typeof active === "boolean") setSplitsActive(active);
+          else setSplitsActive(detectSplits());
+        };
+        window.addEventListener("dsh-splits:state", onSplitsState);
+
+        let lastSplitsSlot = hasSplitsSlot();
+        const offOverlaySlot = typeof ctx.slots.subscribe === "function"
+          ? ctx.slots.subscribe("shell.overlay", () => {
+              if (!alive) return;
+              const nextSlot = hasSplitsSlot();
+              if (nextSlot === lastSplitsSlot) return;
+              lastSplitsSlot = nextSlot;
+              if (nextSlot) setSplitsActive(true);
+              else if (!hasSplitsDom()) setSplitsActive(false);
+            })
+          : null;
+
+        const hasSplitsNode = node => node instanceof Element && !own(node)
+          && (node.hasAttribute("data-dsh-splits") || !!node.querySelector("[data-dsh-splits]"));
+        let observedOverlay = null;
+        const attachSplitsObserver = () => {
+          splitsObserver.disconnect();
+          observedOverlay = document.querySelector("[data-shell-overlay]");
+          if (observedOverlay) {
+            splitsObserver.observe(observedOverlay, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-dsh-splits"] });
+            if (document.body) splitsObserver.observe(document.body, { childList: true });
+          } else if (document.body) {
+            splitsObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-dsh-splits"] });
+          }
+        };
+        const splitsObserver = new MutationObserver(records => {
+          if (!alive) return;
+          let sawAdd = false, sawRemove = false, sawAttr = false;
+          for (const record of records) {
+            if (record.type === "attributes" && record.attributeName === "data-dsh-splits") {
+              if (!own(record.target)) sawAttr = true;
+            } else if (record.type === "childList") {
+              for (const node of record.addedNodes) if (hasSplitsNode(node)) sawAdd = true;
+              for (const node of record.removedNodes) if (hasSplitsNode(node)) sawRemove = true;
+            }
+          }
+          if ((!observedOverlay || !observedOverlay.isConnected) && document.querySelector("[data-shell-overlay]")) {
+            attachSplitsObserver();
+            if (hasSplitsDom()) sawAdd = true;
+          } else if (observedOverlay && !observedOverlay.isConnected) {
+            attachSplitsObserver();
+            sawRemove = true;
+          }
+          if (!sawAdd && !sawRemove && !sawAttr) return;
+          if (sawAdd || sawAttr) {
+            if (hasSplitsDom()) setSplitsActive(true);
+            else if (!hasSplitsSlot()) setSplitsActive(false);
+          } else if (sawRemove) {
+            setSplitsActive(detectSplits());
           }
         });
-        window.addEventListener("focus", activate);
-        window.addEventListener("blur", blur);
-        window.addEventListener("storage", storage);
+        attachSplitsObserver();
+
+        splitsActive = detectSplits();
+        if (!splitsActive) startRuntime();
+
         return () => {
-          alive = false; stopRecording(); stopHeaderNavigation(); navigationObserver.dispose();
-          document.removeEventListener("keydown", trackModifier, true);
-          document.removeEventListener("keyup", trackModifier, true);
-          document.removeEventListener("compositionstart", guardCompositionReset, true);
-          document.removeEventListener("compositionend", guardCompositionReset, true);
-          document.removeEventListener("submit", submitted);
-          document.body.removeEventListener("keydown", bodyEscape);
-          document.removeEventListener("keydown", modalEscape, true); document.removeEventListener("pointerdown", pointer, true);
-          window.removeEventListener("focus", activate); window.removeEventListener("blur", blur); window.removeEventListener("storage", storage);
-          clearTimeout(pendingTimer); clearNotice(); clearTimeout(resetTimer); clearHint(); clearPrefixTimers(); pending = undefined; listeners.clear();
-          if (own(document.activeElement) && visible(returnElement)) returnElement.focus({ preventScroll: true });
+          alive = false;
+          window.removeEventListener("dsh-splits:state", onSplitsState);
+          offOverlaySlot?.();
+          splitsObserver.disconnect();
+          stopRecording();
+          stopRuntime();
+          listeners.clear();
         };
-      }, "shortcutter.lifecycle");
+      }, "shortcutter.splits-guard");
     }
     return { inject, apply };
   }
